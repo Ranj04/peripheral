@@ -42,14 +42,14 @@ Read, in this order: `README.md`, `CLAUDE.md`, `docs/04-protocol.md`,
 
 ```bash
 # Track A — Claude builds
-cd ../aside-track-a && claude --model fable -p "$(cat ../aside/prompts/01-track-a-archive.md)"
+cd ../aside-track-a && claude --model fable -p "$(cat ../peripheral.ai/prompts/01-track-a-archive.md)"
 
 # Track B — Codex builds
 cd ../aside-track-b && codex exec -m gpt-5.6-sol --sandbox workspace-write \
-  "$(cat ../aside/prompts/02-track-b-research.md)"
+  "$(cat ../peripheral.ai/prompts/02-track-b-research.md)"
 
 # Track C — Claude builds, one item at a time
-cd ../aside-track-c && claude --model fable -p "$(cat ../aside/prompts/03-track-c-hardening.md)"
+cd ../aside-track-c && claude --model fable -p "$(cat ../peripheral.ai/prompts/03-track-c-hardening.md)"
 ```
 
 You can also run builders as subagents of this session rather than in separate

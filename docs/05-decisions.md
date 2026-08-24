@@ -122,6 +122,95 @@ so no collision.
 
 ---
 
+## ADR-006 — The TS test harness is shared infrastructure, owned by nobody's track
+
+**Date:** 2026-08-24 · **Status:** Accepted
+
+**Context.** `CLAUDE.md` says "Vitest for TS". There is no Vitest. Upstream
+ships no test runner, no `test` script, no test config and no test files, and
+`verify.sh` correspondingly reported `frontend tests — skipped (package.json
+defines no 'test' script)`.
+
+Track B's five success criteria are all TypeScript tests, and its prompt says
+"write these as tests first". Installing a runner means editing `package.json`,
+`bun.lock` and a new `vitest.config.ts` — and the ownership table in
+`docs/04-protocol.md` grants those to no track. Under hard rule 3 that makes
+**Track B unexecutable as written**: it is required to write tests it has no
+sanctioned way to run. This is the same failure class as ADR-005, found before
+launch this time rather than after.
+
+**Decision.** The orchestrator establishes the harness **once, on `main`,
+before any track starts**, as shared scaffolding alongside `.verify-baseline/`:
+
+- `vitest@4.1.11` as a devDependency
+- `"test": "vitest"` in `package.json`
+- `vitest.config.ts` — the `@ → ./src` alias mirroring `vite.config.ts`,
+  `include` covering `src/**` and `tests/**`, `environment: "node"`
+
+`package.json`, `bun.lock` and `vitest.config.ts` stay **orchestrator-owned**.
+No track may edit them. A track that needs something from them escalates.
+
+**Rationale.** Widening the table to let each track install its own runner was
+the alternative. Three tracks adding Vitest to `package.json` and `bun.lock` in
+parallel worktrees is a guaranteed three-way conflict on both files, plus three
+divergent configs — precisely what the ownership table exists to prevent. A
+runner is not track work; it is the floor all three stand on.
+
+`passWithNoTests: true` is deliberate. Track C's C4 is a config-and-plist change
+with no TypeScript in it, and it must not be blocked by the runner finding
+nothing to run. That tests actually exist is enforced by review under rule 1,
+not by an exit code — and "test theatre" is already a named adjudication check.
+
+**Consequences.**
+
+- No DOM environment is provisioned. `environment: "node"` covers Track B's
+  tool-call loop and Track A's data layer, which is all the current criteria
+  need. A track that genuinely needs `jsdom` plus Testing Library escalates —
+  it does not add them itself. Speculatively installing a DOM stack nobody has
+  asked for is over-provisioning.
+- `verify.sh`'s `ts_tests` step is now live. It has no entry in
+  `.verify-baseline/state`, and that is correct rather than an oversight:
+  `step()` consults the baseline **only when a step fails**, so a green suite
+  passes regardless and a failing suite blocks. The baseline is not re-recorded
+  — doing so is a BLOCKER under ADR-004.
+
+---
+
+## ADR-007 — `verify.sh` fails closed on a missing Rust toolchain
+
+**Date:** 2026-08-24 · **Status:** Accepted
+
+**Context.** `cargo` is installed via rustup at `~/.cargo/bin`, put on PATH by
+`~/.zshenv`. That covers an interactive zsh session. It does **not** cover a
+bash process that launches an agent, which is how builders are started. In such
+a shell `have_rust()` returned false and the gate printed:
+
+```
+rust fmt    — skipped (no src-tauri/Cargo.toml or cargo not installed)
+rust clippy — skipped
+rust tests  — skipped
+```
+
+…then `verify passed`. Three of six steps silently absent, and the run still
+green. Track C is almost entirely Rust (`keychain.rs`, `capture.rs`, `api.rs`),
+so it could have reported a green gate having never compiled. Exactly the
+quiet-failure mode ADR-004 and the audio fence were written against.
+
+**Decision.** Two changes to `scripts/verify.sh`:
+
+1. If `cargo` is not on PATH but `~/.cargo/bin/cargo` is executable, prepend it
+   and carry on.
+2. If `src-tauri/Cargo.toml` exists and `cargo` still cannot be found, **fail**
+   rather than skip. Skipping is reserved for a genuinely absent crate.
+
+**Consequences.** "Skipped because the toolchain is missing" is no longer a
+reachable state while the crate is present. A machine without Rust now gets a
+red gate and a clear instruction instead of a green one and three missing
+steps. Verified by running the gate with a stripped PATH: it recovers the
+toolchain and runs clippy and tests.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*

@@ -102,6 +102,14 @@ skip_step() { blue "$1"; skp "$2"; SKIPPED=$((SKIPPED + 1)); }
 
 # --- availability probes ---------------------------------------------------
 have()     { command -v "$1" >/dev/null 2>&1; }
+
+# A rustup toolchain lives in ~/.cargo/bin, which interactive zsh picks up from
+# ~/.zshenv but a process that launches an agent may not. Finding it here is
+# the difference between running the Rust half of the gate and skipping it.
+if ! have cargo && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
+  PATH="$HOME/.cargo/bin:$PATH"; export PATH
+fi
+
 have_rust() { [[ -f src-tauri/Cargo.toml ]] && have cargo; }
 
 pkg_script() {  # pkg_script <name> -> 0 if package.json defines that script
@@ -222,9 +230,21 @@ fi
 
 # --- rust ------------------------------------------------------------------
 if ! have_rust; then
-  skip_step "rust fmt"    "no src-tauri/Cargo.toml or cargo not installed"
-  skip_step "rust clippy" "no src-tauri/Cargo.toml or cargo not installed"
-  skip_step "rust tests"  "no src-tauri/Cargo.toml or cargo not installed"
+  if [[ -f src-tauri/Cargo.toml ]]; then
+    # Fail closed, like the fence. A Tauri crate is present and we cannot
+    # compile it: skipping three steps would report a green gate for a track
+    # whose Rust never built.
+    blue "rust toolchain"
+    bad "src-tauri/Cargo.toml exists but cargo is not on PATH"
+    printf '     Refusing to skip clippy, tests and fmt on a crate that is\n'
+    printf '     right there. Install the toolchain or add ~/.cargo/bin to\n'
+    printf '     PATH, then re-run.\n'
+    FAIL=1
+  else
+    skip_step "rust fmt"    "no src-tauri/Cargo.toml"
+    skip_step "rust clippy" "no src-tauri/Cargo.toml"
+    skip_step "rust tests"  "no src-tauri/Cargo.toml"
+  fi
 else
   # fmt is scoped to files this branch actually touched. Upstream's formatting
   # is not our problem; code we write is. No baseline needed — this is

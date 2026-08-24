@@ -42,6 +42,14 @@ Every track additionally owns `tests/**` for tests it writes, and may append to
 `docs/05-decisions.md`. **No track may touch `src-tauri/src/speaker/**` —
 `verify.sh` enforces this and fails closed.**
 
+The test harness itself — `package.json`, `bun.lock`, `vitest.config.ts` — is
+**orchestrator-owned shared infrastructure** (ADR-006), not track work. Vitest
+is already installed and `bun run test` already runs; write tests into
+`tests/**` or beside the source and they will be picked up. Needing anything
+more from those three files (a `jsdom` environment, a new dependency) is an
+escalation, not a licence to edit them — three tracks editing `package.json` in
+parallel worktrees is a guaranteed conflict.
+
 Each track runs in its own git worktree on its own branch:
 
 ```bash
@@ -156,31 +164,31 @@ parts of the diff it already passed.
 **Builder — Claude:**
 ```bash
 cd ../aside-track-a
-claude --model fable -p "$(cat ../aside/prompts/01-track-a-archive.md)"
+claude --model fable -p "$(cat ../peripheral.ai/prompts/01-track-a-archive.md)"
 ```
 
 **Reviewer — Codex:**
 ```bash
 cd ../aside-track-a
-git diff main...HEAD > ../aside/.review/a/1/diff.patch
+git diff main...HEAD > ../peripheral.ai/.review/a/1/diff.patch
 codex exec -m gpt-5.6-sol \
   --sandbox workspace-write \
-  --output-schema ../aside/schemas/findings.schema.json \
-  -o ../aside/.review/a/1/findings.json \
-  "$(cat ../aside/prompts/90-review.md)"
+  --output-schema ../peripheral.ai/schemas/findings.schema.json \
+  -o ../peripheral.ai/.review/a/1/findings.json \
+  "$(cat ../peripheral.ai/prompts/90-review.md)"
 ```
 
 **Builder — Codex:**
 ```bash
 cd ../aside-track-b
 codex exec -m gpt-5.6-sol --sandbox workspace-write \
-  "$(cat ../aside/prompts/02-track-b-research.md)"
+  "$(cat ../peripheral.ai/prompts/02-track-b-research.md)"
 ```
 
 **Reviewer — Claude:**
 ```bash
 cd ../aside-track-b
-claude --model fable -p "$(cat ../aside/prompts/90-review.md)"
+claude --model fable -p "$(cat ../peripheral.ai/prompts/90-review.md)"
 ```
 
 `scripts/review.sh` wraps the reviewer invocations so you don't type these.
