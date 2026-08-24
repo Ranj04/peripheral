@@ -1,0 +1,71 @@
+# Aside — ships with the scaffolding. bootstrap.sh merges upstream's rules
+# into this file rather than replacing it.
+
+# --- dependencies ---------------------------------------------------------
+node_modules/
+.pnp
+.pnp.js
+
+# --- build output ---------------------------------------------------------
+dist/
+dist-ssr/
+build/
+out/
+*.local
+
+# --- Rust / Tauri ---------------------------------------------------------
+src-tauri/target/
+src-tauri/gen/
+src-tauri/WixTools/
+**/*.rs.bk
+
+# --- cross-review artifacts (docs/04-protocol.md) -------------------------
+# Anything worth keeping is promoted to docs/05-decisions.md as an ADR.
+.review/
+
+# --- verify.sh baseline ---------------------------------------------------
+# NOTE: .verify-baseline/ is deliberately NOT ignored — it is committed so
+# every worktree shares the same notion of "already broken upstream".
+
+# --- bootstrap scratch ----------------------------------------------------
+.upstream-tmp/
+
+# --- secrets --------------------------------------------------------------
+# Hard rule: never commit keys. Track C moves these to Keychain.
+.env
+.env.*
+!.env.example
+secure_storage.json
+*.pem
+*.p12
+*.keychain
+
+# --- editors / OS ---------------------------------------------------------
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
+
+# --- logs -----------------------------------------------------------------
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# --- merged from upstream Pluely at bootstrap ---
+# Logs
+logs
+pnpm-debug.log*
+lerna-debug.log*
+node_modules
+dist
+dist-ssr
+# Editor directories and files
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

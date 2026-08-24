@@ -1,0 +1,71 @@
+# Aside
+
+A personal meeting copilot for macOS. It hears both sides of a call, sees what's
+on screen, remembers all of it, and can look things up while you're still talking.
+
+**Aside** — as in the theatrical aside: a line delivered to you that the others
+on stage don't hear.
+
+## Provenance
+
+Aside is a fork of **[Pluely](https://github.com/iamsrikanthnani/pluely)** by
+Srikanth Nani, licensed GPL-3.0. Pluely solved the genuinely hard problem —
+capturing the far end of a call on macOS via a CoreAudio process tap — and this
+project inherits that work wholesale. Aside is GPL-3.0 for the same reason.
+
+See `docs/01-assessment.md` for why Pluely was chosen over five alternatives.
+
+## What's inherited vs. what we build
+
+| | Status |
+|---|---|
+| macOS far-end audio capture | Inherited, working, **do not touch** |
+| Overlay window + hotkeys | Inherited |
+| Multi-provider LLM layer | Inherited |
+| Screen capture | Inherited (needs cost control) |
+| Live transcript + Q&A | Inherited |
+| **Searchable archive** | **Track A — build** |
+| **In-call research lookup** | **Track B — build** |
+| **Hardening** (keychain, cost, streaming STT) | **Track C — build** |
+
+## Quickstart
+
+```bash
+./scripts/bootstrap.sh     # pulls in the upstream fork, installs deps
+bun run tauri dev          # then verify far-end audio on a real call
+```
+
+**Do not start Track A/B/C until far-end audio is verified working on your Mac.**
+If the CoreAudio tap fails, nothing else matters. See `prompts/00-bootstrap.md`.
+
+## Requirements
+
+- macOS **14.4+** (the CoreAudio process-tap path requires it)
+- Rust stable, Bun, Xcode Command Line Tools
+- Claude Code v2.1.170+ (for Fable 5 access), Codex CLI
+
+## How this project is built
+
+Two models build it in parallel and review each other's work. Claude Code
+(Fable 5) and Codex CLI (gpt-5.6-sol) alternate builder/reviewer roles per
+track; an Opus 5 orchestrator adjudicates disagreements. The rules are in
+**`docs/04-protocol.md`** — read it before running anything in `prompts/`.
+
+## Scope
+
+In scope: a personal copilot for calls you are party to.
+
+Out of scope: anything whose purpose is defeating proctoring or interview
+integrity checks. The content-protection flags inherited from Pluely stay as
+they are — they're what make any overlay usable during a screen share — but we
+don't extend them, and no feature is justified on "undetectability" grounds.
+
+Recording consent is on you: in two-party-consent jurisdictions (CA, WA, IL, PA,
+FL, MA, most of the EU) capturing the far end without disclosure is a criminal
+matter, not a ToS problem.
+
+## Renaming
+
+The name appears in exactly four places. To change it:
+`package.json:name`, `src-tauri/tauri.conf.json` (`productName`, `identifier`),
+`src-tauri/Cargo.toml:name`, and this file.

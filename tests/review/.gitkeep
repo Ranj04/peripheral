@@ -1,0 +1,3 @@
+Reviewers write failing tests here (docs/04-protocol.md, rule 1).
+This file exists so git tracks the directory — otherwise it does not survive
+into the track worktrees and reviewers have nowhere to write.
