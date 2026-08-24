@@ -211,6 +211,34 @@ toolchain and runs clippy and tests.
 
 ---
 
+## ADR-008 — Tracks launched before the Track 0 audio gate was proven
+
+**Date:** 2026-08-24 · **Status:** Accepted — risk explicitly taken by Ranjiv
+
+**Context.** `docs/03-roadmap.md` Track 0 step 4 and `prompts/ORCHESTRATE.md`
+step 1 both require the same thing before any track is funded: join a real
+call, have the other party speak, and confirm their words appear in the
+transcript. "If step 4 fails, stop." The orchestrator asked. The gate has
+**not** been run — the far-end CoreAudio tap is unproven on this Mac.
+
+**Decision.** Launch anyway. Ranjiv was shown the gate, the reason for it, and
+the option to test first, and chose to proceed accepting the risk.
+
+**Consequences.**
+
+- If far-end capture turns out to be broken here, the three tracks are not
+  individually wasted — a searchable archive, a tool-calling loop and Keychain
+  storage all still do what they say. What fails is the **premise**: a meeting
+  copilot that cannot hear the other party is not one, which is the exact
+  reasoning that disqualified two candidates in ADR-001.
+- Hard rule 1 is unaffected and absolute. Nobody "fixes" a failing gate by
+  editing `src-tauri/src/speaker/**` — not a builder, not a reviewer, not the
+  orchestrator. `verify.sh`'s fence enforces it and fails closed.
+- The gate stays outstanding, not cancelled. It should be run at the first
+  opportunity; the sooner it runs, the cheaper a bad answer is.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
