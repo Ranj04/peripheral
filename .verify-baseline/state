@@ -1,0 +1,3 @@
+rs_clippy	FAIL
+rs_tests	PASS
+ts_typecheck	PASS

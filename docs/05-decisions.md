@@ -125,3 +125,25 @@ so no collision.
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
+
+**OBS-001 — inherited clippy debt is 6 trivial lints, not broken code.**
+*2026-08-24, orchestrator.* The Track 0 baseline records `rs_clippy` as FAIL.
+Read carefully before inferring anything from that: the crate **compiles
+cleanly** (`rs_tests` PASS, `ts_typecheck` PASS). The failure is 6 clippy lints
+promoted to errors by `-D warnings`:
+
+- `useless use of format!` ×2
+- expression creates a reference immediately dereferenced by the compiler
+- `struct ChatRequest is never constructed` (dead code)
+- `struct ChatResponse is never constructed` (dead code)
+- explicit `.into_iter()` in a function argument accepting `IntoIterator`
+
+None are correctness defects; all are cosmetic. Per ADR-004 the per-step
+baseline cannot catch *new* clippy lints added to an already-red step, and the
+stated fix is to drive inherited failures to zero and re-baseline. At 6 trivial
+lints that is unusually cheap here — an hour of work would make the clippy gate
+absolute for the rest of the project.
+
+Not actioned: it belongs to no current track, and hard rule 2 forbids fixing it
+outside one. If Ranjiv wants it, the natural home is a Track C item (C0) run
+before A and B start, so every later track inherits an absolute gate.
