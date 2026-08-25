@@ -136,10 +136,14 @@ export async function runToolCallLoop({
     const results = await Promise.all(
       parsed.toolCalls.map((call) => executeToolCall(call, availableTools))
     );
-    const terminalResult = results.find((result) => result.terminalContent);
-    if (terminalResult?.terminalContent) {
+    const terminalResults = results.filter(
+      (result) => result.terminalContent !== undefined
+    );
+    if (terminalResults.length === results.length) {
       return {
-        content: terminalResult.terminalContent,
+        content: terminalResults
+          .map((result) => result.terminalContent)
+          .join("\n\n"),
         hops: hops + 1,
         termination: "terminal_tool_error",
       };
