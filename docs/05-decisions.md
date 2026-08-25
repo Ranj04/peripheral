@@ -236,3 +236,27 @@ absolute for the rest of the project.
 Not actioned: it belongs to no current track, and hard rule 2 forbids fixing it
 outside one. If Ranjiv wants it, the natural home is a Track C item (C0) run
 before A and B start, so every later track inherits an absolute gate.
+
+**OBS-002 — B1 tool paths trade streaming for correctness; error surfacing
+moves from content to error state.** *2026-08-24, Track B round-1 reviewer
+(Claude).* Three non-finding observations on `b221a98`, logged so they aren't
+re-litigated later:
+
+1. `fetchAIResponseWithTools` yields the whole answer as a single chunk on the
+   tool-protocol path (`stream: false` in the loop) and on the degraded path
+   (`collectPlainCompletion` buffers `fetchAIResponse`). Token-by-token
+   streaming disappears for every provider the moment `RESEARCH_TOOLS` becomes
+   non-empty in B2. Same final content, so not a finding — but it is a visible
+   UX regression B2 should either accept explicitly or fix (e.g. stream the
+   final hop).
+2. Transport failures (network drop, non-2xx, unparseable JSON) **throw** out
+   of the generator, so the hooks surface them via `state.error`; the plain
+   path yields error text as assistant content instead. Both are handled
+   paths; the presentation differs between tool and non-tool turns.
+3. `src/hooks/useSystemAudio.ts:505` still calls `fetchAIResponse` directly —
+   the third completion hook. It is outside Track B's `use*Completion.ts`
+   extension grant, so leaving it unwired is correct scope discipline, but
+   system-audio turns will never get tools until a track that owns it wires it.
+4. The Claude tool path inherits `"max_tokens": 1024` from the curl template —
+   final answers in tool turns are capped at 1024 tokens (inherited template
+   value, not this diff's change).
