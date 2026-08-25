@@ -143,9 +143,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     safeLocalStorage.setItem(STORAGE_KEYS.SUPPORTS_IMAGES, String(value));
   };
 
-  // Pluely API State
-  const [pluelyApiEnabled, setPluelyApiEnabledState] = useState<boolean>(
-    safeLocalStorage.getItem(STORAGE_KEYS.PLUELY_API_ENABLED) === "true"
+  // Hosted API State
+  const [hostedApiEnabled, setHostedApiEnabledState] = useState<boolean>(
+    safeLocalStorage.getItem(STORAGE_KEYS.HOSTED_API_ENABLED) === "true"
   );
 
   const getActiveLicenseStatus = async () => {
@@ -154,7 +154,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setHasActiveLicense(response.is_active);
 
     if (response?.is_dev_license) {
-      setPluelyApiEnabled(false);
+      setHostedApiEnabled(false);
     }
 
     // Check if the auto configs are enabled
@@ -276,12 +276,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
     }
 
-    // Load Pluely API enabled state
-    const savedPluelyApiEnabled = safeLocalStorage.getItem(
-      STORAGE_KEYS.PLUELY_API_ENABLED
+    // Load hosted API enabled state
+    const savedHostedApiEnabled = safeLocalStorage.getItem(
+      STORAGE_KEYS.HOSTED_API_ENABLED
     );
-    if (savedPluelyApiEnabled !== null) {
-      setPluelyApiEnabledState(savedPluelyApiEnabled === "true");
+    if (savedHostedApiEnabled !== null) {
+      setHostedApiEnabledState(savedHostedApiEnabled === "true");
     }
 
     // Load selected audio devices
@@ -453,8 +453,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   // Check if the current AI provider/model supports images
   useEffect(() => {
     const checkImageSupport = async () => {
-      if (pluelyApiEnabled) {
-        // For Pluely API, check the selected model's modality
+      if (hostedApiEnabled) {
+        // For the hosted API, check the selected model's modality
         try {
           const storage = await invoke<{
             selected_pluely_model?: string;
@@ -486,7 +486,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     };
 
     checkImageSupport();
-  }, [pluelyApiEnabled, selectedAIProvider.provider]);
+  }, [hostedApiEnabled, selectedAIProvider.provider]);
 
   // Sync selected AI to localStorage
   useEffect(() => {
@@ -533,7 +533,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
 
     // Update supportsImages immediately when provider changes
-    if (!pluelyApiEnabled) {
+    if (!hostedApiEnabled) {
       const selectedProvider = allAiProviders.find((p) => p.id === provider);
       if (selectedProvider) {
         const hasImageSupport =
@@ -614,9 +614,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     loadData();
   };
 
-  const setPluelyApiEnabled = async (enabled: boolean) => {
-    setPluelyApiEnabledState(enabled);
-    safeLocalStorage.setItem(STORAGE_KEYS.PLUELY_API_ENABLED, String(enabled));
+  const setHostedApiEnabled = async (enabled: boolean) => {
+    setHostedApiEnabledState(enabled);
+    safeLocalStorage.setItem(STORAGE_KEYS.HOSTED_API_ENABLED, String(enabled));
 
     if (enabled) {
       try {
@@ -633,7 +633,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           setSupportsImages(false);
         }
       } catch (error) {
-        console.debug("Failed to check Pluely model image support:", error);
+        console.debug("Failed to check hosted model image support:", error);
         setSupportsImages(false);
       }
     } else {
@@ -671,8 +671,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     toggleAlwaysOnTop,
     toggleAutostart,
     loadData,
-    pluelyApiEnabled,
-    setPluelyApiEnabled,
+    hostedApiEnabled,
+    setHostedApiEnabled,
     hasActiveLicense,
     setHasActiveLicense,
     getActiveLicenseStatus,

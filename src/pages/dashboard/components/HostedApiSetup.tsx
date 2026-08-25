@@ -46,14 +46,17 @@ interface Model {
   isAvailable: boolean;
 }
 
+// The three quoted key strings below are matched byte-for-byte in
+// src-tauri/src/activate.rs; they cannot change until the hosted-API
+// path is stripped (Track C files frozen).
 const LICENSE_KEY_STORAGE_KEY = "pluely_license_key";
 const INSTANCE_ID_STORAGE_KEY = "pluely_instance_id";
-const SELECTED_PLUELY_MODEL_STORAGE_KEY = "selected_pluely_model";
+const SELECTED_HOSTED_MODEL_STORAGE_KEY = "selected_pluely_model";
 
-export const PluelyApiSetup = () => {
+export const HostedApiSetup = () => {
   const {
-    pluelyApiEnabled,
-    setPluelyApiEnabled,
+    hostedApiEnabled,
+    setHostedApiEnabled,
     hasActiveLicense,
     setHasActiveLicense,
     getActiveLicenseStatus,
@@ -176,9 +179,9 @@ export const PluelyApiSetup = () => {
         setSuccess("License activated successfully!");
         setLicenseKey(""); // Clear the input
 
-        // Auto-enable Pluely API when license is activated
+        // Auto-enable the hosted API when license is activated
         if (!response?.is_dev_license) {
-          setPluelyApiEnabled(true);
+          setHostedApiEnabled(true);
         }
 
         await loadLicenseStatus(); // Reload status
@@ -206,14 +209,14 @@ export const PluelyApiSetup = () => {
         keys: [
           LICENSE_KEY_STORAGE_KEY,
           INSTANCE_ID_STORAGE_KEY,
-          SELECTED_PLUELY_MODEL_STORAGE_KEY,
+          SELECTED_HOSTED_MODEL_STORAGE_KEY,
         ],
       });
 
       setSuccess("License removed successfully!");
 
-      // Disable Pluely API when license is removed
-      setPluelyApiEnabled(false);
+      // Disable the hosted API when license is removed
+      setHostedApiEnabled(false);
 
       await fetchModels();
       await loadLicenseStatus(); // Reload status
@@ -232,7 +235,7 @@ export const PluelyApiSetup = () => {
     setSearchValue(""); // Reset search when model is selected
 
     // Update supportsImages based on the selected model
-    if (pluelyApiEnabled) {
+    if (hostedApiEnabled) {
       const hasImageSupport = model.modality?.includes("image") ?? false;
       setSupportsImages(hasImageSupport);
     }
@@ -241,7 +244,7 @@ export const PluelyApiSetup = () => {
       await invoke("secure_storage_save", {
         items: [
           {
-            key: SELECTED_PLUELY_MODEL_STORAGE_KEY,
+            key: SELECTED_HOSTED_MODEL_STORAGE_KEY,
             value: JSON.stringify(model),
           },
         ],
@@ -284,7 +287,7 @@ export const PluelyApiSetup = () => {
 
   const title = isModelsLoading
     ? "Loading Models..."
-    : `Pluely supports ${models?.length} model${
+    : `The hosted API supports ${models?.length} model${
         models?.length !== 1 ? "s" : ""
       }`;
 
@@ -292,10 +295,10 @@ export const PluelyApiSetup = () => {
     ? "Fetching the list of supported models..."
     : providerList
     ? `Access top models from providers like ${providerList}. and select smaller models for faster responses.`
-    : "Explore all the models Pluely supports.";
+    : "Explore all the models the hosted API supports.";
 
   return (
-    <div id="pluely-api" className="space-y-3 -mt-2">
+    <div id="hosted-api" className="space-y-3 -mt-2">
       <div className="space-y-2 pt-2">
         {/* Error Message */}
         {error && (
@@ -467,8 +470,8 @@ export const PluelyApiSetup = () => {
               {storedLicenseKey ? (
                 <div className="-mt-1">
                   <p className="text-sm font-medium text-muted-foreground select-auto">
-                    If you need any help or any assistance, contact
-                    support@pluely.com
+                    This licence path belongs to the upstream hosted service
+                    and is inactive in this fork.
                   </p>
                 </div>
               ) : null}
@@ -478,18 +481,18 @@ export const PluelyApiSetup = () => {
       </div>
       <div className="flex justify-between items-center">
         <Header
-          title={`${pluelyApiEnabled ? "Disable" : "Enable"} Pluely API`}
+          title={`${hostedApiEnabled ? "Disable" : "Enable"} Hosted API`}
           description={
             storedLicenseKey
-              ? pluelyApiEnabled
-                ? "Using all pluely APIs for audio, and chat."
+              ? hostedApiEnabled
+                ? "Using the hosted API for audio, and chat."
                 : "Using all your own AI Providers for audio, and chat."
-              : "A valid license is required to enable Pluely API or you can use your own AI Providers and STT Providers."
+              : "A valid license is required to enable the hosted API or you can use your own AI Providers and STT Providers."
           }
         />
         <Switch
-          checked={pluelyApiEnabled}
-          onCheckedChange={setPluelyApiEnabled}
+          checked={hostedApiEnabled}
+          onCheckedChange={setHostedApiEnabled}
           disabled={!storedLicenseKey || !hasActiveLicense} // Disable if no license is stored
         />
       </div>

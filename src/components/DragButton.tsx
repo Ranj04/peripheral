@@ -42,7 +42,7 @@ export const DragButton = () => {
               </p>
               <p className="text-sm font-medium text-muted-foreground">
                 Once you complete your purchase, you'll receive a license key
-                via email. Paste in the Settings → Pluely Access section to
+                via email. Paste it in the Dashboard → Hosted API section to
                 activate.
               </p>
             </div>

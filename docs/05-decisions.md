@@ -1048,3 +1048,93 @@ failure: Aside states that no web search occurred and refuses to let the outer
 model answer the current-information request from memory. This is deliberately
 honest but does not satisfy B2's provider-independent web-search criterion;
 that wiring is accepted-deferred until C1 merges.
+
+**OBS-008 — D2 rename: judgement calls, deviations to ratify, and the
+left-for-later list.** *2026-08-24, Track D builder (Claude).*
+
+The tree-wide rename to Peripheral (`com.ranjivj.peripheral`, ADR-017)
+landed. The mechanical sweep is not worth recording; these decisions are:
+
+1. **The hosted-API path is renamed "Hosted API", not "Peripheral API" and
+   not stripped.** Upstream's licence/payment path cannot be stripped while
+   `api.rs`/`activate.rs` are frozen with Track C's escalation, and calling
+   it "Peripheral API" would claim a service that does not exist. All its
+   TS identifiers, files (`hosted.api.ts`, `HostedApiSetup.tsx`,
+   `HostedPrompts.tsx`) and UI strings now say "hosted API", which stays
+   true after the eventual strip or until it.
+2. **Three storage keys are pinned by frozen Rust and keep the old name:**
+   `pluely_license_key`, `pluely_instance_id`, `selected_pluely_model`
+   (also a serde field name crossing the invoke boundary in `activate.rs`
+   and `api.rs`). Byte-for-byte matches in `activate.rs:80-82,137-139`;
+   renaming the TS side alone silently breaks the secure-storage bridge.
+   Marked with constraint comments at each definition. These die with the
+   later strip. TS-only keys were renamed (`hosted_api_enabled`,
+   `selected_hosted_prompt`, `peripheral-conversation-selected`) — they
+   orphan at most cosmetic localStorage on this machine.
+3. **Upstream marketing removed:** `Contribute.tsx` and `Promote.tsx`
+   deleted (pluely.com sales cards), menu footer reduced to Quit plus one
+   deliberate attribution link "Pluely (upstream)" → upstream's GitHub.
+   `.github/FUNDING.yml` deleted per the explicit D2 grant.
+4. **No invented URLs:** `package.json` `homepage`/`repository`/`bugs` and
+   `Cargo.toml` `repository`/`homepage`/`documentation` pointed at
+   upstream; there is no Peripheral repo or domain yet, so the fields were
+   removed, not repointed. `package.json` is now `"private": true` so the
+   new name cannot be accidentally npm-published. `bun.lock`'s workspace
+   name updated to match (ADR-006 grounds, same as the D1 note in OBS-006).
+5. **Deviation to ratify, same shape as OBS-006:**
+   `src-tauri/pluely.desktop` → `peripheral.desktop` (contents renamed,
+   upstream marketing text in `Comment=`/`Keywords=` dropped). The table
+   does not list it, but the owned `tauri.conf.json` names it in
+   `bundle.resources` and a renamed identity referencing `pluely.desktop`
+   fails the sweep's own definition of done.
+6. **Left for later passes, in order of wrongness:** `SECURITY.md` and
+   `.github/ISSUE_TEMPLATE/bug-report.yml` still direct vulnerability and
+   bug reports to upstream's repo and support@pluely.com — actively
+   misdirecting, but unowned by any track and not granted to D; recommend
+   the orchestrator delete both. `api.rs`/`activate.rs` keep their Pluely
+   structs, comments, and the inert licence path (frozen, Track C).
+   `src-tauri/src/speaker/**` keeps ~13 Pluely comment/log-string hits
+   (hard rule 1; not worth an escalation for comments). `tauri.conf.json`
+   `beforeDevCommand`/`beforeBuildCommand` still invoke npm in a Bun-only
+   repo — same disease as the D1 lockfile finding, observation only.
+   Scaffolding (`docs/`, `prompts/`, `scripts/`, `AGENTS.md`, `CLAUDE.md`,
+   `.gitignore` comment) keeps historical/attribution references
+   (orchestrator-owned).
+
+**OBS-006 — D1 scope deviation: `capabilities/cross-platform.json` also
+carried `updater:default`.** *2026-08-24, Track D builder (Claude).* Renumbered
+from OBS-005 on merge — Track B claimed that number first. The D1
+prompt enumerates the updater surface as "the whole surface" and grants it as
+ownership for the pass, but lists only `capabilities/default.json:10`. A sweep
+found the identical `"updater:default"` permission at
+`capabilities/cross-platform.json:10` (the Windows/Linux capability). Leaving
+it would fail the build outright — tauri-build validates every capability file
+against the installed plugins' ACLs, and the plugin is now gone from
+`Cargo.toml` — and would also fail D1's own verify criterion 3 (grep clean).
+Removed the one line rather than escalating, on the grounds that the prompt's
+intent ("the whole surface") and its definition of done are unambiguous, the
+change is byte-identical in kind to the sanctioned `default.json` edit, and no
+track owns `capabilities/**`. Flagged here and in the builder report for the
+orchestrator and reviewer to ratify or revert. Two adjacent notes from the
+same sweep: `bun remove @tauri-apps/plugin-updater` updated `bun.lock`
+(orchestrator-owned per ADR-006 — unavoidable if package.json and the lockfile
+are to stay consistent), and `@tauri-apps/plugin-process` (package.json:63) is
+now a fully dead dependency — its only consumer was the deleted updater
+component's `relaunch` call, and the Rust side never registered
+`tauri_plugin_process` at all, so the call could never have worked. Left in
+place; removing it is not D1 scope.
+
+**OBS-007 — D1 review fix: `package-lock.json` deleted, not regenerated.**
+*2026-08-24, Track D builder (Claude).* Codex's D1 finding: removing the
+updater from `package.json` left three references in `package-lock.json`, so
+anyone running `npm install` instead of `bun install` would reinstate the
+updater. The fix is deletion rather than regeneration: `CLAUDE.md` declares
+the package manager is Bun, nothing in the repo references
+`package-lock.json` (no CI, no scripts), and a second lockfile that nothing
+regenerates can silently disagree with `bun.lock` forever — this finding is
+itself the first instance of exactly that drift. Codex's failing test read
+the npm lockfile directly and assumed regeneration; it was adapted (openly,
+for round-2 re-check) to assert the resolved fix: `package-lock.json` is
+absent, and `bun.lock` — now the only JS lockfile — carries no
+`@tauri-apps/plugin-updater` reference.
+
