@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   MAX_TOOL_HOPS,
   runToolCallLoop,
-  TerminalToolError,
   translateToolDefinitions,
   type ResearchTool,
 } from "@/lib/tools";
@@ -155,37 +154,7 @@ describe("runToolCallLoop", () => {
     expect(result.termination).toBe("completed");
   });
 
-  it("returns a terminal tool error without asking the model to improvise", async () => {
-    const unavailableTool: ResearchTool = {
-      ...lookupTool,
-      name: "current_lookup",
-      execute: vi.fn(async () => {
-        throw new TerminalToolError(
-          "Current lookup is unavailable; no lookup was performed."
-        );
-      }),
-    };
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(openAIToolCall("call-1", "current_lookup", "{}"));
-
-    const result = await runToolCallLoop({
-      provider: { id: "openai", toolProtocol: "openai" },
-      initialMessages: [{ role: "user", content: "What is current?" }],
-      tools: [unavailableTool],
-      request,
-      plainCompletion: vi.fn(),
-    });
-
-    expect(result).toEqual({
-      content: "Current lookup is unavailable; no lookup was performed.",
-      hops: 1,
-      termination: "terminal_tool_error",
-    });
-    expect(request).toHaveBeenCalledOnce();
-  });
-
-  it("keeps successful sibling results when a parallel tool call fails terminally", async () => {
+  it("keeps successful sibling results when a parallel tool call fails", async () => {
     const archiveLookup: ResearchTool = {
       ...lookupTool,
       name: "search_archive",
@@ -195,9 +164,7 @@ describe("runToolCallLoop", () => {
       ...lookupTool,
       name: "web_search",
       execute: vi.fn(async () => {
-        throw new TerminalToolError(
-          "No web search was performed; do not answer the current-information request from memory."
-        );
+        throw new Error("search service unavailable");
       }),
     };
     const request = vi
@@ -219,10 +186,7 @@ describe("runToolCallLoop", () => {
       .mockImplementationOnce(async ({ messages }) => {
         const serialized = JSON.stringify(messages);
         expect(serialized).toContain("We agreed on $29 per seat.");
-        expect(serialized).toContain("No web search was performed");
-        expect(serialized).toContain(
-          "do not answer the current-information request from memory"
-        );
+        expect(serialized).toContain("search service unavailable");
         return openAIText(
           "We agreed on $29 per seat. I could not search the latest funding round."
         );

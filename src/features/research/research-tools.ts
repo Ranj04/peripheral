@@ -6,26 +6,31 @@ import {
 import {
   createWebSearchTool,
   getSelectedPerplexityApiKey,
+  WEB_SEARCH_UNAVAILABLE_WARNING,
 } from "./web-search";
 
 export interface ResearchToolDependencies {
   searchArchive?: ArchiveSearch;
   fetcher?: typeof fetch;
-  getWebSearchApiKey?: () => string | null;
+  getWebSearchApiKey?: () => string | null | Promise<string | null>;
+  logger?: Pick<Console, "warn">;
 }
 
-export function createResearchTools({
+export async function createResearchTools({
   searchArchive,
   fetcher,
   getWebSearchApiKey,
-}: ResearchToolDependencies = {}): ResearchTool[] {
-  return [
-    createSearchArchiveTool(searchArchive),
-    createWebSearchTool(
-      fetcher,
-      getWebSearchApiKey ?? getSelectedPerplexityApiKey
-    ),
-  ];
-}
+  logger = console,
+}: ResearchToolDependencies = {}): Promise<ResearchTool[]> {
+  const tools = [createSearchArchiveTool(searchArchive)];
+  const apiKey = (
+    await (getWebSearchApiKey ?? getSelectedPerplexityApiKey)()
+  )?.trim();
 
-export const RESEARCH_TOOLS: ResearchTool[] = createResearchTools();
+  if (!apiKey) {
+    logger.warn(WEB_SEARCH_UNAVAILABLE_WARNING);
+    return tools;
+  }
+
+  return [...tools, createWebSearchTool(apiKey, fetcher)];
+}

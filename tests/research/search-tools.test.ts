@@ -2,8 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createResearchTools,
   getSelectedPerplexityApiKey,
-  RESEARCH_TOOLS,
-  WEB_SEARCH_UNAVAILABLE_MESSAGE,
+  WEB_SEARCH_UNAVAILABLE_WARNING,
 } from "@/features/research";
 import { runToolCallLoop } from "@/lib/tools";
 import type { TranscriptSearchResult } from "@/features/archive/query";
@@ -54,7 +53,7 @@ describe("research search tools", () => {
     };
     const searchArchive = vi.fn(async () => [archiveResult]);
     const fetcher = vi.fn();
-    const tools = createResearchTools({
+    const tools = await createResearchTools({
       searchArchive,
       fetcher,
       getWebSearchApiKey: () => "perplexity-key",
@@ -105,7 +104,7 @@ describe("research search tools", () => {
         { status: 200 }
       )
     );
-    const tools = createResearchTools({
+    const tools = await createResearchTools({
       searchArchive,
       fetcher,
       getWebSearchApiKey: () => "perplexity-key",
@@ -147,11 +146,11 @@ describe("research search tools", () => {
     );
   });
 
-  it("registers both tools with mutually scoped routing descriptions", () => {
-    const tools = createResearchTools({
+  it("registers both tools with mutually scoped routing descriptions", async () => {
+    const tools = await createResearchTools({
       searchArchive: vi.fn(),
       fetcher: vi.fn(),
-      getWebSearchApiKey: vi.fn(),
+      getWebSearchApiKey: () => "perplexity-key",
     });
 
     expect(tools.map(({ name }) => name)).toEqual([
@@ -160,10 +159,6 @@ describe("research search tools", () => {
     ]);
     expect(tools[0].description).toMatch(/past meetings|prior conversations/i);
     expect(tools[1].description).toMatch(/current|latest/i);
-    expect(RESEARCH_TOOLS.map(({ name }) => name)).toEqual([
-      "search_archive",
-      "web_search",
-    ]);
     expect(
       AI_PROVIDERS.find(({ id }) => id === "perplexity")
     ).not.toHaveProperty("toolProtocol");
@@ -191,7 +186,7 @@ describe("research search tools", () => {
     vi.mocked(tauriFetch).mockResolvedValue(
       new Response(JSON.stringify({ results: [] }), { status: 200 })
     );
-    const tools = createResearchTools({
+    const tools = await createResearchTools({
       searchArchive: vi.fn(),
       getWebSearchApiKey: () => "perplexity-key",
     });
@@ -206,33 +201,19 @@ describe("research search tools", () => {
     expect(webviewFetch).not.toHaveBeenCalled();
   });
 
-  it("ends the loop honestly when web search has no configured key", async () => {
+  it("omits web search and logs a warning when no key is configured", async () => {
     const fetcher = vi.fn();
-    const tools = createResearchTools({
+    const warning = vi.fn();
+    const tools = await createResearchTools({
       searchArchive: vi.fn(),
       fetcher,
       getWebSearchApiKey: () => null,
-    });
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce(
-        openAIToolCall("web_search", { query: "latest funding round" })
-      );
-
-    const result = await runToolCallLoop({
-      provider: { id: "openai", toolProtocol: "openai" },
-      initialMessages: [{ role: "user", content: "latest funding round" }],
-      tools,
-      request,
-      plainCompletion: vi.fn(),
+      logger: { warn: warning },
     });
 
-    expect(result).toEqual({
-      content: WEB_SEARCH_UNAVAILABLE_MESSAGE,
-      hops: 1,
-      termination: "terminal_tool_error",
-    });
-    expect(request).toHaveBeenCalledOnce();
+    expect(tools.map(({ name }) => name)).toEqual(["search_archive"]);
+    expect(warning).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledWith(WEB_SEARCH_UNAVAILABLE_WARNING);
     expect(fetcher).not.toHaveBeenCalled();
   });
 });
