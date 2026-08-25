@@ -1,9 +1,11 @@
 use crate::api::get_stored_credentials;
+use crate::keychain::{
+    legacy_storage_path, load_secure_storage, remove_legacy_file, store_secure_storage,
+    KeychainStore, LoadedStorage, SecureStorage,
+};
 use serde::{Deserialize, Serialize};
 use std::env;
-use std::fs;
-use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_plugin_machine_uid::MachineUidExt;
 use uuid::Uuid;
 
@@ -29,27 +31,6 @@ fn get_api_access_key() -> Result<String, String> {
     }
 }
 
-// Secure storage functions using Tauri's app data directory
-fn get_secure_storage_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get app data directory: {}", e))?;
-
-    // Create the directory if it doesn't exist
-    fs::create_dir_all(&app_data_dir)
-        .map_err(|e| format!("Failed to create app data directory: {}", e))?;
-
-    Ok(app_data_dir.join("secure_storage.json"))
-}
-
-#[derive(Debug, Serialize, Deserialize, Default)]
-struct SecureStorage {
-    license_key: Option<String>,
-    instance_id: Option<String>,
-    selected_pluely_model: Option<String>,
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StorageItem {
     key: String,
@@ -65,14 +46,13 @@ pub struct StorageResult {
 
 #[tauri::command]
 pub async fn secure_storage_save(app: AppHandle, items: Vec<StorageItem>) -> Result<(), String> {
-    let storage_path = get_secure_storage_path(&app)?;
+    let store = KeychainStore::from_app(&app);
+    let legacy_path = legacy_storage_path(&app)?;
 
-    let mut storage = if storage_path.exists() {
-        let content = fs::read_to_string(&storage_path)
-            .map_err(|e| format!("Failed to read storage file: {}", e))?;
-        serde_json::from_str(&content).unwrap_or_default()
-    } else {
-        SecureStorage::default()
+    let mut storage = match load_secure_storage(&store, &legacy_path)? {
+        LoadedStorage::Found(storage) => storage,
+        // Parity with the old file store: a corrupt file was overwritten on save.
+        LoadedStorage::Absent | LoadedStorage::CorruptLegacy(_) => SecureStorage::default(),
     };
 
     for item in items {
@@ -84,53 +64,47 @@ pub async fn secure_storage_save(app: AppHandle, items: Vec<StorageItem>) -> Res
         }
     }
 
-    let content = serde_json::to_string(&storage)
-        .map_err(|e| format!("Failed to serialize storage: {}", e))?;
-
-    fs::write(&storage_path, content)
-        .map_err(|e| format!("Failed to write storage file: {}", e))?;
+    if store_secure_storage(&store, &storage)? {
+        // The Keychain verifiably holds the merged data; any legacy plaintext
+        // file still on disk is now stale and must go.
+        remove_legacy_file(&legacy_path);
+    }
 
     Ok(())
 }
 
 #[tauri::command]
 pub async fn secure_storage_get(app: AppHandle) -> Result<StorageResult, String> {
-    let storage_path = get_secure_storage_path(&app)?;
+    let store = KeychainStore::from_app(&app);
+    let legacy_path = legacy_storage_path(&app)?;
 
-    if !storage_path.exists() {
-        return Ok(StorageResult {
+    match load_secure_storage(&store, &legacy_path)? {
+        LoadedStorage::Found(storage) => Ok(StorageResult {
+            license_key: storage.license_key,
+            instance_id: storage.instance_id,
+            selected_pluely_model: storage.selected_pluely_model,
+        }),
+        LoadedStorage::Absent => Ok(StorageResult {
             license_key: None,
             instance_id: None,
             selected_pluely_model: None,
-        });
+        }),
+        LoadedStorage::CorruptLegacy(e) => Err(format!("Failed to parse storage file: {}", e)),
     }
-
-    let content = fs::read_to_string(&storage_path)
-        .map_err(|e| format!("Failed to read storage file: {}", e))?;
-
-    let storage: SecureStorage = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse storage file: {}", e))?;
-
-    Ok(StorageResult {
-        license_key: storage.license_key,
-        instance_id: storage.instance_id,
-        selected_pluely_model: storage.selected_pluely_model,
-    })
 }
 
 #[tauri::command]
 pub async fn secure_storage_remove(app: AppHandle, keys: Vec<String>) -> Result<(), String> {
-    let storage_path = get_secure_storage_path(&app)?;
+    let store = KeychainStore::from_app(&app);
+    let legacy_path = legacy_storage_path(&app)?;
 
-    if !storage_path.exists() {
-        return Ok(()); // Nothing to remove
-    }
-
-    let content = fs::read_to_string(&storage_path)
-        .map_err(|e| format!("Failed to read storage file: {}", e))?;
-
-    let mut storage: SecureStorage = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse storage file: {}", e))?;
+    let mut storage = match load_secure_storage(&store, &legacy_path)? {
+        LoadedStorage::Found(storage) => storage,
+        LoadedStorage::Absent => return Ok(()), // Nothing to remove
+        LoadedStorage::CorruptLegacy(e) => {
+            return Err(format!("Failed to parse storage file: {}", e))
+        }
+    };
 
     for key in keys {
         match key.as_str() {
@@ -141,11 +115,9 @@ pub async fn secure_storage_remove(app: AppHandle, keys: Vec<String>) -> Result<
         }
     }
 
-    let content = serde_json::to_string(&storage)
-        .map_err(|e| format!("Failed to serialize storage: {}", e))?;
-
-    fs::write(&storage_path, content)
-        .map_err(|e| format!("Failed to write storage file: {}", e))?;
+    if store_secure_storage(&store, &storage)? {
+        remove_legacy_file(&legacy_path);
+    }
 
     Ok(())
 }

@@ -1,0 +1,325 @@
+// C1 — Keychain-backed secret storage shim (src/lib/storage/secure-keys.ts).
+//
+// These tests run in the node environment (vitest.config.ts, ADR-006), so the
+// browser surface the shim touches — window, localStorage, StorageEvent — is
+// stubbed with minimal fakes instead of jsdom, and the Tauri IPC boundary is
+// mocked with an in-memory keychain.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+const AI_PROVIDERS_KEY = "curl_custom_ai_providers";
+const STT_PROVIDERS_KEY = "curl_custom_speech_providers";
+const SELECTED_AI_KEY = "curl_selected_ai_provider";
+const SELECTED_STT_KEY = "curl_selected_stt_provider";
+const ALL_SECURE_KEYS = [
+  AI_PROVIDERS_KEY,
+  STT_PROVIDERS_KEY,
+  SELECTED_AI_KEY,
+  SELECTED_STT_KEY,
+];
+const MARKER_PREFIX = "__keychain__";
+
+const SECRET = JSON.stringify({
+  provider: "openai",
+  variables: { API_KEY: "sk-test-abc123" },
+});
+
+class FakeLocalStorage {
+  private map = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.map.has(key) ? (this.map.get(key) as string) : null;
+  }
+  setItem(key: string, value: string): void {
+    this.map.set(key, String(value));
+  }
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+}
+
+class FakeStorageEvent extends Event {
+  key: string | null;
+  newValue: string | null;
+  constructor(type: string, init?: { key?: string | null; newValue?: string | null }) {
+    super(type);
+    this.key = init?.key ?? null;
+    this.newValue = init?.newValue ?? null;
+  }
+}
+
+let fakeWindow: EventTarget & { __TAURI_INTERNALS__?: object };
+let fakeStorage: FakeLocalStorage;
+let keychain: Map<string, string>;
+let invokeMock: ReturnType<typeof vi.fn>;
+
+function stubEnvironment({ tauri = true }: { tauri?: boolean } = {}) {
+  fakeStorage = new FakeLocalStorage();
+  fakeWindow = Object.assign(new EventTarget(), {
+    localStorage: fakeStorage,
+  }) as typeof fakeWindow;
+  if (tauri) {
+    fakeWindow.__TAURI_INTERNALS__ = {};
+  }
+  vi.stubGlobal("window", fakeWindow);
+  vi.stubGlobal("localStorage", fakeStorage);
+  vi.stubGlobal("StorageEvent", FakeStorageEvent);
+}
+
+async function wireKeychainMock() {
+  keychain = new Map<string, string>();
+  const { invoke } = await import("@tauri-apps/api/core");
+  invokeMock = invoke as unknown as ReturnType<typeof vi.fn>;
+  invokeMock.mockReset();
+  invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+    const { key, value } = (args ?? {}) as { key: string; value?: string };
+    if (cmd === "keychain_get") return keychain.get(key) ?? null;
+    if (cmd === "keychain_save") {
+      keychain.set(key, value as string);
+      return null;
+    }
+    if (cmd === "keychain_remove") {
+      keychain.delete(key);
+      return null;
+    }
+    throw new Error(`unexpected command: ${String(cmd)}`);
+  });
+}
+
+async function loadShim() {
+  const secureKeys = await import("@/lib/storage/secure-keys");
+  const helper = await import("@/lib/storage/helper");
+  return { ...secureKeys, ...helper };
+}
+
+async function flushMicrotasks() {
+  // Settle the promise chains behind setSecureItem / removeSecureItem.
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+beforeEach(() => {
+  vi.resetModules();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("first run (no stored keys anywhere)", () => {
+  it("returns null without errors and never writes to the keychain", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    for (const key of ALL_SECURE_KEYS) {
+      expect(shim.safeLocalStorage.getItem(key)).toBeNull();
+    }
+    const saves = invokeMock.mock.calls.filter(([cmd]) => cmd === "keychain_save");
+    expect(saves).toHaveLength(0);
+  });
+});
+
+describe("migration of existing plaintext keys", () => {
+  it("moves plaintext to the keychain and leaves only a marker behind", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(SELECTED_AI_KEY, SECRET);
+
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    // The key still works…
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    // …the keychain holds it…
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(SECRET);
+    // …and localStorage no longer contains the secret.
+    const residue = fakeStorage.getItem(SELECTED_AI_KEY);
+    expect(residue).not.toBeNull();
+    expect(residue).not.toContain("sk-test-abc123");
+    expect(residue!.startsWith(MARKER_PREFIX)).toBe(true);
+  });
+
+  it("keeps the plaintext copy when the keychain write fails", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(SELECTED_AI_KEY, SECRET);
+    invokeMock.mockImplementation(async (cmd: unknown) => {
+      if (cmd === "keychain_save") throw new Error("Keychain write failed");
+      if (cmd === "keychain_get") return null;
+      return null;
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    // Not migrated, but also not lost.
+    expect(fakeStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    errorSpy.mockRestore();
+  });
+
+  it("keeps the plaintext copy when the keychain read-back does not match", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(SELECTED_AI_KEY, SECRET);
+    invokeMock.mockImplementation(async (cmd: unknown) => {
+      if (cmd === "keychain_save") return null; // pretends to succeed
+      if (cmd === "keychain_get") return null; // …but nothing was stored
+      return null;
+    });
+
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    expect(fakeStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+  });
+
+  it("still serves plaintext values before hydration completes", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(AI_PROVIDERS_KEY, SECRET);
+
+    const shim = await loadShim();
+    // Deliberately no await of hydrateSecureKeys here.
+    expect(shim.safeLocalStorage.getItem(AI_PROVIDERS_KEY)).toBe(SECRET);
+  });
+});
+
+describe("a previously migrated user", () => {
+  it("reads keys back from the keychain across a restart", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(SELECTED_STT_KEY, SECRET);
+    let shim = await loadShim();
+    await shim.hydrateSecureKeys();
+    expect(keychain.get(SELECTED_STT_KEY)).toBe(SECRET);
+
+    // "Restart": fresh module state, same keychain and localStorage.
+    const survivingKeychain = keychain;
+    const survivingStorage = fakeStorage;
+    vi.resetModules();
+    vi.stubGlobal("window", fakeWindow);
+    vi.stubGlobal("localStorage", survivingStorage);
+    const { invoke } = await import("@tauri-apps/api/core");
+    (invoke as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      async (cmd: unknown, args?: unknown) => {
+        const { key, value } = (args ?? {}) as { key: string; value?: string };
+        if (cmd === "keychain_get") return survivingKeychain.get(key) ?? null;
+        if (cmd === "keychain_save") {
+          survivingKeychain.set(key, value as string);
+          return null;
+        }
+        if (cmd === "keychain_remove") {
+          survivingKeychain.delete(key);
+          return null;
+        }
+        return null;
+      }
+    );
+
+    shim = await loadShim();
+    await shim.hydrateSecureKeys();
+    expect(shim.safeLocalStorage.getItem(SELECTED_STT_KEY)).toBe(SECRET);
+    // The marker never turns back into a value.
+    expect(survivingStorage.getItem(SELECTED_STT_KEY)!.startsWith(MARKER_PREFIX)).toBe(true);
+  });
+});
+
+describe("writes and removals", () => {
+  it("setItem serves the value immediately and persists it to the keychain only", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    shim.safeLocalStorage.setItem(SELECTED_AI_KEY, SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+
+    await flushMicrotasks();
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(SECRET);
+    const residue = fakeStorage.getItem(SELECTED_AI_KEY);
+    expect(residue === null || residue.startsWith(MARKER_PREFIX)).toBe(true);
+    expect(residue ?? "").not.toContain("sk-test-abc123");
+  });
+
+  it("removeItem clears the cache and the keychain", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    keychain.set(SELECTED_AI_KEY, SECRET);
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+
+    shim.safeLocalStorage.removeItem(SELECTED_AI_KEY);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBeNull();
+
+    await flushMicrotasks();
+    expect(keychain.has(SELECTED_AI_KEY)).toBe(false);
+  });
+
+  it("leaves non-secret keys in plain localStorage untouched", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+    invokeMock.mockClear();
+
+    shim.safeLocalStorage.setItem("theme", "dark");
+    expect(fakeStorage.getItem("theme")).toBe("dark");
+    expect(shim.safeLocalStorage.getItem("theme")).toBe("dark");
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("window-to-window synchronisation", () => {
+  it("dispatches synthetic storage events after hydration so app.context reloads", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    const seen: Array<string | null> = [];
+    fakeWindow.addEventListener("storage", (e) => {
+      seen.push((e as FakeStorageEvent).key);
+    });
+
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    for (const key of ALL_SECURE_KEYS) {
+      expect(seen).toContain(key);
+    }
+  });
+
+  it("refreshes the cache from the keychain when another window changes a key", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBeNull();
+
+    // Another window saved a key to the keychain, then bumped the marker.
+    keychain.set(SELECTED_AI_KEY, SECRET);
+    fakeWindow.dispatchEvent(
+      new FakeStorageEvent("storage", { key: SELECTED_AI_KEY, newValue: `${MARKER_PREFIX}:x` })
+    );
+    await flushMicrotasks();
+
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+  });
+});
+
+describe("outside Tauri (plain browser dev)", () => {
+  it("passes secure keys straight through to localStorage", async () => {
+    stubEnvironment({ tauri: false });
+    await wireKeychainMock();
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    shim.safeLocalStorage.setItem(SELECTED_AI_KEY, SECRET);
+    expect(fakeStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+});

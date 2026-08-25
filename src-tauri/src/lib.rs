@@ -3,12 +3,18 @@ mod activate;
 mod api;
 mod capture;
 mod db;
+mod keychain;
 mod shortcuts;
 mod window;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_posthog::{init as posthog_init, PostHogConfig, PostHogOptions};
 use tokio::task::JoinHandle;
+// The audio fence (CLAUDE.md hard rule 1) forbids editing speaker/**, which
+// includes fixing its inherited formatting — so rustfmt must not recurse into
+// it when lib.rs is checked, or the verify gate can never pass for any change
+// that touches this file.
+#[rustfmt::skip]
 mod speaker;
 use capture::CaptureState;
 use speaker::VadConfig;
@@ -115,6 +121,9 @@ pub fn run() {
             speaker::get_audio_sample_rate,
             speaker::get_input_devices,
             speaker::get_output_devices,
+            keychain::keychain_get,
+            keychain::keychain_save,
+            keychain::keychain_remove,
         ])
         .setup(|app| {
             // Setup main window positioning

@@ -730,3 +730,46 @@ green, and only Track-B-owned files changed. Logged for the record:
    test asserts only partially covers drift (it checks base prompt and
    markdown instructions, not length/language selection). Whichever track
    next touches `ai-response.function.ts` should hoist the shared enhancer.
+
+**OBS-005 — C1 leftovers: the dead `tauri-plugin-keychain` should be removed
+everywhere, but every line of it is orchestrator-owned.** *2026-08-24, Track C
+builder (Claude).* C1 is implemented on `keyring` (first-party commands in
+`src-tauri/src/keychain.rs`); nothing uses `tauri-plugin-keychain` any more,
+and per ADR-009 it never worked on desktop in the first place. Four remnants,
+none inside Track C's ownership, all recommended for removal:
+
+1. `src-tauri/src/lib.rs:59` — `.plugin(tauri_plugin_keychain::init())`. A
+   no-op shell on desktop. Removing a line from `lib.rs` is outside C's
+   additive-only grant (ADR-010 sanctions exactly one deletion, C5's PostHog),
+   so C did not touch it.
+2. `src-tauri/capabilities/default.json:12-15` — `keychain:default` and the
+   three `keychain:allow-*` entries. They permission commands that are never
+   registered on desktop. Harmless but misleading: they made C1's original
+   premise look true. (The new first-party `keychain_*` commands are app
+   commands, not plugin commands — they need no capability entries.)
+3. `src-tauri/Cargo.toml` — `tauri-plugin-keychain = "2.0"` (orchestrator-
+   owned shared build config, ADR-006 grounds).
+4. `package.json:83` — `"tauri-plugin-keychain": "^2.0.1"`. The JS API is
+   imported nowhere in `src/` (checked 2026-08-24).
+
+Removal is a judgement call in one respect: if the mobile targets the plugin
+actually implements ever matter to this fork, 1-3 would come back. This fork
+is a macOS meeting copilot with a macOS-14.4 floor, so that seems remote.
+
+**OBS-006 — `verify.sh` rust-fmt recurses from `lib.rs` into the fenced
+`speaker/**`; C1 worked around it with `#[rustfmt::skip]` and requests
+ratification.** *2026-08-24, Track C builder (Claude).* `fmt_changed` in
+`scripts/verify.sh` excludes `speaker/**` from the *file list*, but rustfmt
+given `src/lib.rs` follows `mod` declarations into every child module —
+including `speaker/linux.rs`, which carries inherited formatting diffs that
+the audio fence forbids anyone from ever fixing. Net effect: the fmt step
+(deliberately baseline-less, "must always be clean") failed for the first
+branch that touches `lib.rs`, and would fail for Track A's `lib.rs` extension
+too. C1 could not fix `verify.sh` (orchestrator-owned scaffolding), so it
+added `#[rustfmt::skip]` on the `mod speaker;` line in `lib.rs` — additive, a
+tool attribute with zero compile-time effect, keeps every non-fenced file
+checked, and does not touch the baseline. If the orchestrator would rather
+fix `fmt_changed` itself (rustfmt has no stable `--skip-children`, so the
+attribute is arguably the *only* stable-toolchain fix), the attribute can be
+dropped at the same time. Flagged because an attribute on an existing line's
+item stretches "a `mod` line plus `generate_handler![]` entries" (ADR-010).
