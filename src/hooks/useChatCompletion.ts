@@ -13,7 +13,7 @@ import {
 } from "@/lib";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { RESEARCH_TOOLS } from "@/features/research";
+import { createResearchTools } from "@/features/research";
 import { fetchAIResponseWithTools } from "@/lib/tools";
 
 // Types for completion
@@ -235,7 +235,7 @@ export const useChatCompletion = (
             userMessage: input,
             imagesBase64,
             signal,
-            tools: RESEARCH_TOOLS,
+            tools: await createResearchTools(),
           })) {
             // Only update if this is still the current request
             if (currentRequestIdRef.current !== requestId) {
