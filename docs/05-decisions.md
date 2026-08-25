@@ -890,3 +890,40 @@ refresh's `keychain_get` is in flight now resolves after that read settles
 (one bounded OS call) instead of overlapping it; the round-3 builder test
 encoding the old epoch-loop timing was amended to assert the same guarantee —
 a stale read never overwrites a newer write — under chain ordering.
+
+**OBS-010 — C1 round 5 (C2-005): a failed migration repair no longer leaves
+the cache claiming durability the Keychain lost.** *2026-08-24, Track C
+builder (Claude).* The defer-branch repair in `migratePlaintext` is the one
+write whose failure cannot lean on `durable` still being true — the off-chain
+seed may have landed on top of the very state `durable` records, which is
+what the repair exists to undo. Two changes in `secure-keys.ts`:
+
+1. The repair now gets a bounded number of chained attempts
+   (`REPAIR_ATTEMPTS = 3`), so the transient failure in the reviewer's
+   C2-005 test heals in-process. Bounded, so a Keychain that stays down
+   cannot wedge hydration; each attempt is an ordinary chained persist whose
+   thunk re-reads the chain's newest state, so no ordering hole reopens.
+
+2. When every attempt fails, `reconcileFailedRepair` — a chain link like
+   every other durable-state decision — reads what the Keychain actually
+   holds and rolls `durable` and the cache back to what would genuinely
+   survive a restart, surfacing the rollback on
+   `SECURE_PERSIST_FAILED_EVENT` (the existing ADR-018 listener needs no
+   change). If a newer write is pending, its own outcome supersedes the
+   cache decision; the corrected `durable` value is still recorded as its
+   rollback target.
+
+One deliberate trade, taken openly: when the reconciling read itself fails,
+nothing about the Keychain can be verified, so the original pre-migration
+plaintext goes back into localStorage — the one value a restart can still
+deterministically recover, since a plaintext copy re-migrates over whatever
+the Keychain holds. If the Keychain in fact held the newer value and was
+merely unreadable, that value is dropped in favour of the recoverable one: a
+surfaced rollback instead of a silently wrong claim. Only the value that was
+already in localStorage before migration is ever restored there; a
+user-typed newer secret never reaches localStorage in plaintext, so this
+adds no new plaintext-storage class.
+
+This closes the process-alive failure case only. Residual (2) from round 4 —
+the crash window between the seed landing late and the repair committing —
+remains irreducible without an async interface (Option B, not chosen).

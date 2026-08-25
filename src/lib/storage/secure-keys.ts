@@ -22,9 +22,11 @@ const SECURE_KEY_SET = new Set<string>(SECURE_STORAGE_KEYS);
 const MARKER_PREFIX = "__keychain__";
 
 // Dispatched on `window` when a Keychain write or removal fails and the
-// cache is rolled back. detail carries { key } — the key name only, never
-// the value. UI code outside this module can listen for it to tell the user
-// why their change did not stick.
+// cache is rolled back — including when the migration's failed repair rolls
+// the module back to what a restart would restore (reconcileFailedRepair).
+// detail carries { key } — the key name only, never the value. UI code
+// outside this module can listen for it to tell the user why their change
+// did not stick.
 export const SECURE_PERSIST_FAILED_EVENT = "secure-storage-persist-failed";
 
 // Keychain reads are async but every existing caller reads synchronously, so
@@ -291,6 +293,14 @@ async function hydrateKey(key: string): Promise<void> {
 //            entirely and re-assert the chain's own value — the verified
 //            durable state if one exists, else the plaintext itself — with
 //            an ordinary chained write, verified read-back and all.
+//
+// The defer repair is the one write whose failure cannot lean on `durable`
+// still being true: the seed may have landed on top of the very state
+// `durable` records, which is what the repair exists to undo (C2-005). So
+// it gets REPAIR_ATTEMPTS chained tries — a transient failure heals without
+// a restart — and when every one of them fails the chain stops claiming:
+// reconcileFailedRepair reads what the Keychain actually holds and rolls
+// the module back to what genuinely survives a restart.
 async function migratePlaintext(key: string, plaintext: string): Promise<void> {
   const seq = linkSeq.get(key) ?? 0;
   let seedError: unknown = null;
@@ -320,16 +330,89 @@ async function migratePlaintext(key: string, plaintext: string): Promise<void> {
   });
 
   if (outcome === "defer") {
-    const persisted = await persist(key, () =>
-      durable.has(key) ? durable.get(key) ?? null : plaintext
-    );
-    if (!persisted && !cache.has(key)) {
-      // The repair failed and no newer write holds the key: fall back to the
-      // plaintext copy via hydrateSecureKeys' catch, as a plain failed
-      // migration would.
-      throw new Error("secure key migration could not be persisted");
+    // Bounded, so a Keychain that stays down cannot wedge hydration. Each
+    // attempt is an ordinary chained persist: a user write submitted
+    // between attempts is ordered ahead or behind it as usual, and the
+    // thunk re-reads the chain's newest state — no ordering hole.
+    let persisted = false;
+    for (
+      let attempt = 0;
+      attempt < REPAIR_ATTEMPTS && !persisted;
+      attempt += 1
+    ) {
+      persisted = await persist(key, () =>
+        durable.has(key) ? durable.get(key) ?? null : plaintext
+      );
+    }
+    if (!persisted) {
+      await reconcileFailedRepair(key, plaintext);
     }
   }
+}
+
+// Chained tries the post-seed repair gets before the module stops claiming
+// its durable state and reconciles against the Keychain instead.
+const REPAIR_ATTEMPTS = 3;
+
+// Every repair attempt failed, so `durable`'s claim is unverified: the
+// off-chain seed may have landed on top of the last verified write, and
+// nothing since has confirmed what the Keychain holds. The cache must never
+// claim durability the Keychain does not have, so find out and stop claiming
+// what cannot be verified — as a link on the chain, like every other
+// durable-state decision.
+//
+// What survives a restart: a still-plaintext localStorage copy re-migrates
+// over anything, otherwise the marker points hydration at whatever the
+// Keychain now holds. When the Keychain cannot even be read, the original
+// plaintext goes back into localStorage — the marker's attestation just
+// failed every check, and the pre-migration copy is the one value a restart
+// can still deterministically recover. (If the Keychain in fact held the
+// newer value and was merely unreadable, that value is dropped in favour of
+// the recoverable one: a surfaced rollback, where trusting the marker would
+// risk a silent one.)
+async function reconcileFailedRepair(
+  key: string,
+  plaintext: string
+): Promise<void> {
+  await runLink(key, async () => {
+    const claimed = durable.has(key) ? durable.get(key) ?? null : plaintext;
+    let survives: string | null;
+    let verified = false;
+    try {
+      const actual = await invoke<string | null>("keychain_get", { key });
+      const local = rawGet(key);
+      survives = local !== null && !isMarker(local) ? local : actual;
+      verified = true;
+    } catch {
+      rawSet(key, plaintext);
+      survives = plaintext;
+    }
+    durable.set(key, survives);
+    if (verified && survives === claimed) {
+      // The Keychain agrees with the claim after all — the seed landed
+      // before the write it raced, or its save never took. Nothing was
+      // lost; nothing to report.
+      if (!cache.has(key)) cache.set(key, survives);
+      return;
+    }
+    // Key name only — never the values.
+    console.error(
+      `Secure storage repair failed for ${key}; reverting to what a restart would restore`
+    );
+    if (latestWrite.has(key)) {
+      // A newer write owns the cache. Its own outcome supersedes this:
+      // success re-verifies the Keychain, failure rolls back to the durable
+      // value recorded above.
+      return;
+    }
+    const hadEntry = cache.has(key);
+    const before = cache.get(key) ?? null;
+    cache.set(key, survives);
+    if (!hadEntry || before !== survives) {
+      notifyPersistFailed(key);
+      notifySameWindow(key);
+    }
+  });
 }
 
 export function hydrateSecureKeys(): Promise<void> {

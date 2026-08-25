@@ -304,6 +304,147 @@ describe("migration of existing plaintext keys", () => {
   });
 });
 
+describe("the migration repair's own failure (C2-005)", () => {
+  const NEW_SECRET = JSON.stringify({
+    provider: "openai",
+    variables: { API_KEY: "sk-test-new456" },
+  });
+
+  it("stops claiming a clobbered write is durable when every repair attempt fails", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(SELECTED_AI_KEY, SECRET);
+
+    // Hold the migration's off-chain seed save open while a user write lands
+    // and verifies; the seed then lands late, putting the old plaintext back
+    // in the Keychain — and every chained repair attempt fails.
+    let releaseMigration!: () => void;
+    const migrationGate = new Promise<void>((resolve) => {
+      releaseMigration = resolve;
+    });
+    let migrationStarted!: () => void;
+    const sawMigration = new Promise<void>((resolve) => {
+      migrationStarted = resolve;
+    });
+    let saves = 0;
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key, value } = (args ?? {}) as { key: string; value?: string };
+      if (cmd === "keychain_save") {
+        saves += 1;
+        if (saves === 1) {
+          migrationStarted();
+          await migrationGate;
+        } else if (saves >= 3) {
+          // Only the seed (1) and the user's write (2) reach the Keychain.
+          throw new Error("Keychain locked");
+        }
+        keychain.set(key, value as string);
+        return null;
+      }
+      if (cmd === "keychain_get") return keychain.get(key) ?? null;
+      throw new Error(`unexpected command: ${String(cmd)}`);
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const shim = await loadShim();
+    await sawMigration;
+    const failures: string[] = [];
+    fakeWindow.addEventListener(shim.SECURE_PERSIST_FAILED_EVENT, (e) => {
+      failures.push((e as CustomEvent<{ key: string }>).detail.key);
+    });
+
+    await expect(shim.setSecureItem(SELECTED_AI_KEY, NEW_SECRET)).resolves.toBe(
+      true
+    );
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+
+    releaseMigration();
+    await shim.hydrateSecureKeys();
+
+    // The Keychain kept the old value and the module no longer pretends
+    // otherwise: the cache reports exactly what a restart would restore, and
+    // the loss was surfaced on the ADR-018 event.
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(failures).toEqual([SELECTED_AI_KEY]);
+    // The Keychain answered, so its (old) copy is what a restart reads — the
+    // marker stays and no plaintext returns to localStorage.
+    expect(
+      fakeStorage.getItem(SELECTED_AI_KEY)!.startsWith(MARKER_PREFIX)
+    ).toBe(true);
+    const logged = errorSpy.mock.calls.flat().map(String).join(" ");
+    expect(logged).not.toContain("sk-test");
+    errorSpy.mockRestore();
+  });
+
+  it("restores the plaintext copy when the failed repair cannot read the Keychain", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(SELECTED_AI_KEY, SECRET);
+
+    // Same clobbered-seed shape, but after the seed lands the Keychain goes
+    // fully down: repair saves fail and the reconciling read fails too, so
+    // nothing about the Keychain's content can be verified any more.
+    let releaseMigration!: () => void;
+    const migrationGate = new Promise<void>((resolve) => {
+      releaseMigration = resolve;
+    });
+    let migrationStarted!: () => void;
+    const sawMigration = new Promise<void>((resolve) => {
+      migrationStarted = resolve;
+    });
+    let keychainDown = false;
+    let saves = 0;
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key, value } = (args ?? {}) as { key: string; value?: string };
+      if (cmd === "keychain_save") {
+        saves += 1;
+        if (saves === 1) {
+          migrationStarted();
+          await migrationGate;
+          keychain.set(key, value as string); // the seed lands…
+          keychainDown = true; // …and the Keychain then goes down
+          return null;
+        }
+        if (keychainDown) throw new Error("Keychain locked");
+        keychain.set(key, value as string);
+        return null;
+      }
+      if (cmd === "keychain_get") {
+        if (keychainDown) throw new Error("Keychain locked");
+        return keychain.get(key) ?? null;
+      }
+      throw new Error(`unexpected command: ${String(cmd)}`);
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const shim = await loadShim();
+    await sawMigration;
+    const failures: string[] = [];
+    fakeWindow.addEventListener(shim.SECURE_PERSIST_FAILED_EVENT, (e) => {
+      failures.push((e as CustomEvent<{ key: string }>).detail.key);
+    });
+
+    await expect(shim.setSecureItem(SELECTED_AI_KEY, NEW_SECRET)).resolves.toBe(
+      true
+    );
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+
+    releaseMigration();
+    await shim.hydrateSecureKeys();
+
+    // The marker's attestation could not be verified, so the plaintext copy
+    // is back in localStorage — the one value a restart deterministically
+    // recovers — and the cache reports it instead of the unverifiable write.
+    expect(fakeStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(failures).toEqual([SELECTED_AI_KEY]);
+    const logged = errorSpy.mock.calls.flat().map(String).join(" ");
+    expect(logged).not.toContain("sk-test");
+    errorSpy.mockRestore();
+  });
+});
+
 describe("a previously migrated user", () => {
   it("reads keys back from the keychain across a restart", async () => {
     stubEnvironment();
