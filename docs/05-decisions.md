@@ -294,13 +294,14 @@ by whoever ends up owning those lines. C1 is parked until this is decided.
 Track C proceeds with C2 (independent).
 
 **OBS-003 — C2 ships JPEG support but cannot default to it: provider
-templates hardcode PNG mime types.** *2026-08-24, Track C builder (Claude).*
+templates hardcode PNG mime types.** *2026-08-24, Track C builder (Claude).
+Revised same day in round 2 per finding C1-001 and the orchestrator's
+adjudication.*
 C2 says "downscale on the long edge and encode JPEG". The downscale is
 default-on (2048px long edge cap, 82.8% payload reduction measured on a
-synthetic 5K capture — see `capture.rs` tests). JPEG encoding is implemented
-and reachable via command argument or `ASIDE_SCREENSHOT_FORMAT=jpeg`, but the
-**default stays PNG**, because the screenshot bytes flow into curl templates
-Track C does not own:
+synthetic 5K capture — see `capture.rs` tests). JPEG encoding is implemented,
+but the **default stays PNG**, because the screenshot bytes flow into curl
+templates Track C does not own:
 
 - `src/config/ai-providers.constants.ts:24` — the built-in `claude` provider
   uses Anthropic's native Messages API with
@@ -312,17 +313,47 @@ Track C does not own:
   servers, which sniff bytes, but the label would be a lie).
 - That file is Track B's additive-extend surface; Track C may not touch it.
 
-Note the hosted-API path (`api.rs:538,549`) *already* labels payloads
-`data:image/jpeg;base64` while upstream feeds it PNG bytes — mislabeled
-today, and actually *fixed* by JPEG output. The overlay preview
-(`src/pages/app/components/speech/index.tsx:289`) hardcodes a PNG data URL
-but WebKit sniffs content, so either format renders.
+Round-2 revision (C1-001, upheld): the `ASIDE_SCREENSHOT_FORMAT` environment
+variable is **removed** — a user-settable switch that 400s the default
+provider's vision requests is a footgun even when documented (`capture.rs`
+test `format_env_var_is_inert` guards against reintroduction). JPEG is now
+reachable only by code: the capture commands take an explicit `format`
+argument, and the encoder returns the actual media type alongside the bytes
+(`EncodedScreenshot` in `capture.rs`), so the C6 flip propagates a value
+instead of hunting hardcoded strings. `capture_selected_area` already returns
+the pair — its return value has no current consumer (`Overlay.tsx:57` drops
+it), and the `captured-selection` event payload stays a bare string for the
+existing listeners. `capture_to_base64` still returns the bare string because
+the completion hooks consume it as one (`useCompletion.ts:894`,
+`useChatCompletion.ts` — outside Track C); C6 switches it to the pair in the
+same round the hooks learn to read it.
+
+Mime-label sites for C6 to sweep (each verified by grep and call-chain in
+round 2):
+
+- The ten `image/png` labels in `src/config/ai-providers.constants.ts`
+  (a modification of Track B's additive surface — orchestrator-coordinated).
+- Hardcoded `data:image/png` data URLs in the completion hooks, and the
+  overlay preview (`src/pages/app/components/speech/index.tsx:289` — WebKit
+  sniffs content, so either format renders).
+- The hosted-API path labels image payloads `data:image/jpeg;base64` while
+  the capture pipeline feeds it PNG bytes: `chat_stream_response`
+  (`src-tauri/src/api.rs:538,549`, inherited — present on `main`), reached
+  when hosted mode is active (`shouldUsePluelyAPI()`) via `fetchAIResponse` →
+  `fetchPluelyAIResponse` (`src/lib/functions/ai-response.function.ts:107`),
+  which the completion hooks call with screenshots from `capture_to_base64`
+  (`src/hooks/useCompletion.ts:616-622`). Mislabeled today, self-correcting
+  once JPEG is the default; `api.rs` is Track C-owned, so these two lines are
+  C's to fix in C6.
+- The dev provider-creation form's example template hardcodes
+  `data:image/jpeg;base64,{{IMAGE}}`
+  (`src/pages/dev/components/ai-configs/CreateEditProvider.tsx:110`), so a
+  user who copies the example inherits the same mislabel in reverse.
 
 For the orchestrator: to capture the remaining ~3-4x (JPEG q85 vs downscaled
-PNG), have whoever owns `ai-providers.constants.ts` change the ten mime
-strings `png`→`jpeg` in the same round that Track C flips
-`resolved_format`'s fallback to `Jpeg` — a two-line coordinated change.
-Until then the default is size-safe and provider-safe.
+PNG), coordinate the sweep above in the same round that Track C flips
+`resolved_format`'s fallback to `Jpeg` (deferred item C6). Until then the
+default is size-safe and provider-safe.
 
 The default cap is 2048 deliberately: it is OpenAI's own long-edge ceiling
 and above Anthropic's 1568, so a capped capture is never smaller than what

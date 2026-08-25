@@ -44,13 +44,17 @@ impl Default for CaptureState {
 // A full-resolution 5K Retina PNG is ~10x more pixels than any current vision
 // API even looks at (Anthropic downscales past a 1568px long edge, OpenAI past
 // 2048), so everything the capture commands emit goes through this pipeline:
-// downscale to a long-edge cap, then encode. The cap and format resolve as
-// per-call argument > environment variable > default.
+// downscale to a long-edge cap, then encode. The cap resolves as per-call
+// argument > environment variable > default.
 //
-// JPEG output is implemented but PNG remains the default: the built-in Claude
-// provider template declares `"media_type": "image/png"` and Anthropic's API
-// rejects payloads whose bytes don't match the declared type. Flipping the
-// default requires the provider templates to change first — see OBS-003 in
+// JPEG output is implemented but PNG remains the default, and the format is
+// selectable per call only — deliberately no environment override. The
+// built-in Claude provider template declares `"media_type": "image/png"` and
+// Anthropic's API rejects payloads whose bytes don't match the declared type,
+// so an ambient format flip turns every screenshot request into a 400 (review
+// finding C1-001). A caller that requests JPEG gets the real media type back
+// in `EncodedScreenshot` and owns propagating it. Flipping the default
+// requires the provider templates to change first — see OBS-003 in
 // docs/05-decisions.md.
 pub const DEFAULT_MAX_LONG_EDGE: u32 = 2048;
 pub const DEFAULT_JPEG_QUALITY: u8 = 85;
@@ -60,6 +64,25 @@ pub const DEFAULT_JPEG_QUALITY: u8 = 85;
 pub enum ScreenshotFormat {
     Png,
     Jpeg,
+}
+
+impl ScreenshotFormat {
+    pub fn media_type(self) -> &'static str {
+        match self {
+            ScreenshotFormat::Png => "image/png",
+            ScreenshotFormat::Jpeg => "image/jpeg",
+        }
+    }
+}
+
+// A screenshot ready for a vision request: the base64 payload plus the media
+// type those bytes actually are. The two must travel together — declaring any
+// other media type over these bytes is exactly the mismatch C1-001 flagged.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncodedScreenshot {
+    pub base64: String,
+    pub media_type: &'static str,
 }
 
 fn env_setting(name: &str) -> Option<String> {
@@ -77,15 +100,7 @@ fn resolved_max_long_edge(arg: Option<u32>) -> u32 {
 }
 
 fn resolved_format(arg: Option<ScreenshotFormat>) -> ScreenshotFormat {
-    if let Some(format) = arg {
-        return format;
-    }
-    match env_setting("ASIDE_SCREENSHOT_FORMAT").as_deref() {
-        Some(v) if v.eq_ignore_ascii_case("jpeg") || v.eq_ignore_ascii_case("jpg") => {
-            ScreenshotFormat::Jpeg
-        }
-        _ => ScreenshotFormat::Png,
-    }
+    arg.unwrap_or(ScreenshotFormat::Png)
 }
 
 fn resolved_jpeg_quality(arg: Option<u8>) -> u8 {
@@ -106,14 +121,15 @@ fn downscale_to_long_edge(image: RgbaImage, max_long_edge: u32) -> RgbaImage {
     imageops::resize(&image, new_width, new_height, FilterType::CatmullRom)
 }
 
-fn encode_screenshot_base64(
+fn encode_screenshot(
     image: RgbaImage,
     max_long_edge: Option<u32>,
     format: Option<ScreenshotFormat>,
     jpeg_quality: Option<u8>,
-) -> Result<String, String> {
+) -> Result<EncodedScreenshot, String> {
+    let format = resolved_format(format);
     let image = downscale_to_long_edge(image, resolved_max_long_edge(max_long_edge));
-    let bytes = match resolved_format(format) {
+    let bytes = match format {
         ScreenshotFormat::Png => {
             let mut buffer = Vec::new();
             PngEncoder::new(&mut buffer)
@@ -141,7 +157,10 @@ fn encode_screenshot_base64(
             buffer
         }
     };
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    Ok(EncodedScreenshot {
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        media_type: format.media_type(),
+    })
 }
 
 #[tauri::command]
@@ -310,7 +329,7 @@ pub async fn capture_selected_area(
     max_long_edge: Option<u32>,
     format: Option<ScreenshotFormat>,
     jpeg_quality: Option<u8>,
-) -> Result<String, String> {
+) -> Result<EncodedScreenshot, String> {
     // Get the stored captured monitors
     let state = app.state::<CaptureState>();
     let mut captured_monitors = state.captured_monitors.lock().unwrap();
@@ -337,7 +356,7 @@ pub async fn capture_selected_area(
     // Crop the image to the selected area, then downscale and encode
     let cropped = monitor_info.image.view(x, y, width, height).to_image();
 
-    let base64_str = encode_screenshot_base64(cropped, max_long_edge, format, jpeg_quality)?;
+    let screenshot = encode_screenshot(cropped, max_long_edge, format, jpeg_quality)?;
 
     captured_monitors.clear();
     drop(captured_monitors);
@@ -350,15 +369,20 @@ pub async fn capture_selected_area(
         }
     }
 
-    // Emit event with base64 data
-    app.emit("captured-selection", &base64_str)
+    // The event payload stays a bare base64 string: the completion hooks'
+    // listeners consume it as one. The media type travels on the return value.
+    app.emit("captured-selection", &screenshot.base64)
         .map_err(|e| format!("Failed to emit captured-selection event: {}", e))?;
 
     state.overlay_active.store(false, Ordering::SeqCst);
 
-    Ok(base64_str)
+    Ok(screenshot)
 }
 
+// Still returns the bare base64 string: the completion hooks consume the
+// result as one (`useCompletion.ts`, `useChatCompletion.ts` — outside Track
+// C). The encoder already reports the real media type; when those hooks learn
+// to read it (C6), this becomes `Ok(screenshot)` like capture_selected_area.
 #[tauri::command]
 pub async fn capture_to_base64(
     window: tauri::WebviewWindow,
@@ -477,7 +501,8 @@ pub async fn capture_to_base64(
             .capture_image()
             .map_err(|e| format!("Failed to capture image: {}", e))?;
 
-        encode_screenshot_base64(image, max_long_edge, format, jpeg_quality)
+        encode_screenshot(image, max_long_edge, format, jpeg_quality)
+            .map(|screenshot| screenshot.base64)
     })
     .await
     .map_err(|e| format!("Task panicked: {}", e))?
@@ -535,12 +560,12 @@ mod tests {
     fn five_k_payload_drops_more_than_80_percent() {
         let image = synthetic_screenshot(5120, 2880);
         let full = full_res_png_base64(&image);
-        let processed = encode_screenshot_base64(image, None, None, None).unwrap();
-        let reduction = 1.0 - (processed.len() as f64 / full.len() as f64);
+        let processed = encode_screenshot(image, None, None, None).unwrap();
+        let reduction = 1.0 - (processed.base64.len() as f64 / full.len() as f64);
         println!(
             "5K payload: {} -> {} base64 bytes ({:.1}% reduction)",
             full.len(),
-            processed.len(),
+            processed.base64.len(),
             reduction * 100.0
         );
         assert!(
@@ -548,47 +573,87 @@ mod tests {
             "expected >80% reduction, got {:.1}% ({} -> {} bytes)",
             reduction * 100.0,
             full.len(),
-            processed.len()
+            processed.base64.len()
         );
     }
 
     #[test]
     fn downscale_targets_long_edge_and_keeps_aspect() {
         let image = synthetic_screenshot(5120, 2880);
-        let out = encode_screenshot_base64(image, None, None, None).unwrap();
-        assert_eq!(decoded_dimensions(&out), (2048, 1152));
+        let out = encode_screenshot(image, None, None, None).unwrap();
+        assert_eq!(decoded_dimensions(&out.base64), (2048, 1152));
 
         // portrait orientation: the long edge is the height
         let image = synthetic_screenshot(1000, 4000);
-        let out = encode_screenshot_base64(image, Some(2000), None, None).unwrap();
-        assert_eq!(decoded_dimensions(&out), (500, 2000));
+        let out = encode_screenshot(image, Some(2000), None, None).unwrap();
+        assert_eq!(decoded_dimensions(&out.base64), (500, 2000));
     }
 
     #[test]
     fn small_captures_are_never_upscaled() {
         let image = synthetic_screenshot(800, 600);
-        let out = encode_screenshot_base64(image, None, None, None).unwrap();
-        assert_eq!(decoded_dimensions(&out), (800, 600));
+        let out = encode_screenshot(image, None, None, None).unwrap();
+        assert_eq!(decoded_dimensions(&out.base64), (800, 600));
     }
 
     #[test]
     fn jpeg_output_is_valid_and_smaller_than_png() {
         let image = synthetic_screenshot(3000, 2000);
-        let png = encode_screenshot_base64(image.clone(), None, None, None).unwrap();
-        let jpeg =
-            encode_screenshot_base64(image, None, Some(ScreenshotFormat::Jpeg), None).unwrap();
+        let png = encode_screenshot(image.clone(), None, None, None).unwrap();
+        let jpeg = encode_screenshot(image, None, Some(ScreenshotFormat::Jpeg), None).unwrap();
 
         let jpeg_bytes = base64::engine::general_purpose::STANDARD
-            .decode(&jpeg)
+            .decode(&jpeg.base64)
             .unwrap();
         assert_eq!(&jpeg_bytes[..2], &[0xFF, 0xD8], "missing JPEG SOI marker");
-        assert_eq!(decoded_dimensions(&jpeg), (2048, 1365));
+        assert_eq!(decoded_dimensions(&jpeg.base64), (2048, 1365));
         assert!(
-            jpeg.len() < png.len(),
+            jpeg.base64.len() < png.base64.len(),
             "JPEG ({}) should be smaller than PNG ({})",
-            jpeg.len(),
-            png.len()
+            jpeg.base64.len(),
+            png.base64.len()
         );
+    }
+
+    // The reported media type must always match the bytes it accompanies.
+    #[test]
+    fn media_type_matches_the_encoded_bytes() {
+        let png = encode_screenshot(synthetic_screenshot(64, 64), None, None, None).unwrap();
+        assert_eq!(png.media_type, "image/png");
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&png.base64)
+            .unwrap();
+        assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+        let jpeg = encode_screenshot(
+            synthetic_screenshot(64, 64),
+            None,
+            Some(ScreenshotFormat::Jpeg),
+            None,
+        )
+        .unwrap();
+        assert_eq!(jpeg.media_type, "image/jpeg");
+        let jpeg_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&jpeg.base64)
+            .unwrap();
+        assert_eq!(&jpeg_bytes[..2], &[0xFF, 0xD8]);
+    }
+
+    // Regression guard for C1-001: ASIDE_SCREENSHOT_FORMAT used to flip the
+    // encoder to JPEG under provider templates that declare image/png, turning
+    // every screenshot request into a 400. The variable must stay inert.
+    // (Safe to set process-wide: after the fix, nothing reads it.)
+    #[test]
+    fn format_env_var_is_inert() {
+        std::env::set_var("ASIDE_SCREENSHOT_FORMAT", "jpeg");
+        let out = encode_screenshot(synthetic_screenshot(64, 64), None, None, None).unwrap();
+        std::env::remove_var("ASIDE_SCREENSHOT_FORMAT");
+
+        assert_eq!(out.media_type, "image/png");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&out.base64)
+            .unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
     }
 
     #[test]
@@ -600,7 +665,7 @@ mod tests {
         assert_eq!(resolved_jpeg_quality(Some(0)), 1);
         assert_eq!(resolved_jpeg_quality(Some(100)), 100);
         assert_eq!(resolved_jpeg_quality(None), DEFAULT_JPEG_QUALITY);
-        // explicit format argument wins outright
+        // explicit format argument wins; absent one, PNG — nothing else
         assert_eq!(
             resolved_format(Some(ScreenshotFormat::Jpeg)),
             ScreenshotFormat::Jpeg
