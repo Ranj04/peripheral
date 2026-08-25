@@ -2,21 +2,40 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ranjivj/aside/schemas/findings.schema.json",
   "title": "Cross-review findings",
-  "description": "Reviewer output for one round. See docs/04-protocol.md. Deliberately free of if/then/allOf so it stays usable as a constrained-decoding output schema; the conditional half of the evidence rule (failing-test => failing_test_path, file-line-scenario => line) is enforced by scripts/review.sh after the fact.",
+  "description": "Reviewer output for one round. See docs/04-protocol.md. Deliberately free of if/then/allOf so it stays usable as a constrained-decoding output schema; the conditional half of the evidence rule (failing-test => failing_test_path, file-line-scenario => line) is enforced by scripts/review.sh after the fact. STRICT-MODE CONTRACT (ADR-011): OpenAI structured outputs require every key in properties to appear in required, so genuinely optional fields are typed nullable and must be emitted as null rather than omitted.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["track", "round", "findings"],
+  "required": [
+    "track",
+    "round",
+    "summary",
+    "findings"
+  ],
   "properties": {
-    "track": { "type": "string", "enum": ["a", "b", "c"] },
-    "round": { "type": "integer", "minimum": 1, "maximum": 2 },
-    "summary": {
+    "track": {
       "type": "string",
-      "description": "One sentence on the overall state of the diff."
+      "enum": [
+        "a",
+        "b",
+        "c"
+      ]
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2
+    },
+    "summary": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "One sentence on the overall state of the diff. Null if you have nothing to add."
     },
     "findings": {
       "type": "array",
       "maxItems": 25,
-      "description": "Ranked most severe first. An empty array is a valid and respectable result — do not pad.",
+      "description": "Ranked most severe first. An empty array is a valid and respectable result \u2014 do not pad.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -25,10 +44,13 @@
           "severity",
           "category",
           "file",
+          "line",
           "summary",
           "failure_scenario",
           "evidence_type",
-          "traces_to_changed_line"
+          "failing_test_path",
+          "traces_to_changed_line",
+          "suggested_fix"
         ],
         "properties": {
           "id": {
@@ -38,7 +60,11 @@
           },
           "severity": {
             "type": "string",
-            "enum": ["BLOCKER", "MAJOR", "MINOR"],
+            "enum": [
+              "BLOCKER",
+              "MAJOR",
+              "MINOR"
+            ],
             "description": "BLOCKER: data loss, credential exposure, crash on a normal path, silent wrong answer. MAJOR: wrong behaviour on a plausible path, missing error handling, resource leak. MINOR: cosmetic, logged not blocking. Over-report rather than under-report; adjudication corrects it."
           },
           "category": {
@@ -59,9 +85,11 @@
             "description": "Repo-relative path."
           },
           "line": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "REQUIRED when evidence_type is file-line-scenario. Optional for failing-test findings, where the test is the evidence."
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "REQUIRED (non-null) when evidence_type is file-line-scenario. Null is permitted only for failing-test findings, where the test is the evidence."
           },
           "summary": {
             "type": "string",
@@ -75,21 +103,30 @@
           },
           "evidence_type": {
             "type": "string",
-            "enum": ["failing-test", "file-line-scenario"],
+            "enum": [
+              "failing-test",
+              "file-line-scenario"
+            ],
             "description": "A finding with neither is not a finding."
           },
           "failing_test_path": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^tests/review/",
-            "description": "REQUIRED when evidence_type is failing-test. Path to a test committed under tests/review/ that fails now and passes once fixed."
+            "description": "REQUIRED (non-null) when evidence_type is failing-test: path under tests/review/ to a test that fails now and passes once fixed. Null otherwise."
           },
           "traces_to_changed_line": {
             "type": "boolean",
             "description": "True if this defect traces to a line the author actually changed. False means it is a pre-existing upstream defect and belongs in docs/05-decisions.md as an observation, not here."
           },
           "suggested_fix": {
-            "type": "string",
-            "description": "Optional. The author decides and the author implements; do not write the fix yourself."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional, null if none. The author decides and the author implements; do not write the fix yourself."
           }
         }
       }

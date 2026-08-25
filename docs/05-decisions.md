@@ -322,6 +322,47 @@ which is the ADR-005 lesson applied forward instead of backward.
 
 ---
 
+## ADR-011 — `findings.schema.json` must satisfy OpenAI strict structured outputs
+
+**Date:** 2026-08-24 · **Status:** Accepted
+
+**Context.** The first Codex review round (`./scripts/review.sh c 1`) never
+produced a finding. It failed at the API boundary, twice:
+
+```
+invalid_request_error / invalid_json_schema
+In context=('properties','findings','items'), 'required' is required to be
+supplied and to be an array including every key in properties. Missing 'line'.
+```
+
+`schemas/findings.schema.json` was valid JSON Schema, but OpenAI's constrained
+decoding runs in **strict mode**, which demands that `required` list *every*
+key in `properties`. Optional fields are expressed as nullable types, not as
+absent keys. Three fields broke this: `line`, `failing_test_path`,
+`suggested_fix`, plus top-level `summary`.
+
+This was not a Track C problem. `review.sh` routes **both Codex-reviewed
+tracks — A and C — through `--output-schema`**, so cross-review was broken for
+two of three tracks and would have failed identically every round. The Claude
+reviewer path was unaffected: it has no `--output-schema` and carries the
+contract in the prompt, which is why Track B's review succeeded on the first
+attempt and masked the problem.
+
+**Decision.** Every key is now listed in `required`, and the four genuinely
+optional fields are typed `["<type>", "null"]` with descriptions saying when
+null is permitted. The conditional half of the evidence rule is unchanged and
+still enforced after the fact by `review.sh`, whose jq checks already coalesce
+null (`.failing_test_path // ""`, `.line // 0`) and needed no edit.
+
+**Consequences.** Reviewers must emit `null` rather than omit. Anything added
+to this schema later must keep `required` and `properties` in lockstep or
+Codex reviews break again — silently from the orchestrator's point of view,
+because the failure is a 400 at the end of a round that otherwise looks like it
+ran. Verified by re-running `./scripts/review.sh c 1`, which passed schema
+validation and proceeded to review.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
