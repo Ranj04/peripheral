@@ -1,4 +1,31 @@
 import type { ResearchTool } from "@/lib/tools";
+import {
+  createSearchArchiveTool,
+  type ArchiveSearch,
+} from "./search-archive";
+import {
+  createWebSearchTool,
+  getSelectedPerplexityApiKey,
+} from "./web-search";
 
-// Phase B1 supplies the loop only. B2 will add web_search and search_archive.
-export const RESEARCH_TOOLS: ResearchTool[] = [];
+export interface ResearchToolDependencies {
+  searchArchive?: ArchiveSearch;
+  fetcher?: typeof fetch;
+  getWebSearchApiKey?: () => string | null;
+}
+
+export function createResearchTools({
+  searchArchive,
+  fetcher,
+  getWebSearchApiKey,
+}: ResearchToolDependencies = {}): ResearchTool[] {
+  return [
+    createSearchArchiveTool(searchArchive),
+    createWebSearchTool(
+      fetcher,
+      getWebSearchApiKey ?? getSelectedPerplexityApiKey
+    ),
+  ];
+}
+
+export const RESEARCH_TOOLS: ResearchTool[] = createResearchTools();

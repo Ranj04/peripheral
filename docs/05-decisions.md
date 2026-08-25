@@ -730,3 +730,37 @@ green, and only Track-B-owned files changed. Logged for the record:
    test asserts only partially covers drift (it checks base prompt and
    markdown instructions, not length/language selection). Whichever track
    next touches `ai-response.function.ts` should hoist the shared enhancer.
+
+## ADR-016 — B2 web search uses Perplexity's raw Search API and existing BYOK state
+
+**Date:** 2026-08-24 · **Status:** Accepted by Track B builder, pending review
+
+**Context.** B2 requires one BYOK web-search provider without a new dependency
+or a parallel credential store. Aside already offers Perplexity as an AI
+provider, and its configured `API_KEY` is persisted inside
+`curl_selected_ai_provider` through `src/lib/storage/**`. Track C's C1 work is
+specifically replacing that storage boundary, so reading the same selected
+provider record avoids creating storage that C1 would not migrate.
+
+**Decision.** `web_search` calls Perplexity's raw `POST /search` API with the
+API key of the currently selected Perplexity provider. The API returns ranked
+titles, URLs, snippets, publication dates, and last-updated dates directly, so
+the outer model receives citable source material rather than a second model's
+summary. The implementation uses the existing Fetch API and adds no package.
+Perplexity's registry entry gains the OpenAI tool protocol because its existing
+chat-completions endpoint is OpenAI-compatible and must be able to select
+`search_archive` as well as `web_search`.
+
+**Why Perplexity.** It is already configurable in Aside, its Search API is the
+specific raw-results primitive B2 needs, and reusing its BYOK record is the only
+option within Track B ownership that neither invents secret storage nor edits
+the settings UI. Provider documentation:
+https://docs.perplexity.ai/docs/search/quickstart.
+
+**Consequences.** Web search is available when Perplexity is the selected AI
+provider and its key is configured. With another provider selected, the tool
+returns a configuration error to the B1 loop; the loop gives that error to the
+model and can recover without making a network request. Aside currently retains
+only the selected provider's credentials, so making a Perplexity search key
+independent of the selected model would require a settings/storage contract
+outside Track B ownership. B2 does not add one.
