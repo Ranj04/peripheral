@@ -913,3 +913,25 @@ green, and only Track-B-owned files changed. Logged for the record:
    test asserts only partially covers drift (it checks base prompt and
    markdown instructions, not length/language selection). Whichever track
    next touches `ai-response.function.ts` should hoist the shared enhancer.
+
+**OBS-005 — D1 scope deviation: `capabilities/cross-platform.json` also
+carried `updater:default`.** *2026-08-24, Track D builder (Claude).* The D1
+prompt enumerates the updater surface as "the whole surface" and grants it as
+ownership for the pass, but lists only `capabilities/default.json:10`. A sweep
+found the identical `"updater:default"` permission at
+`capabilities/cross-platform.json:10` (the Windows/Linux capability). Leaving
+it would fail the build outright — tauri-build validates every capability file
+against the installed plugins' ACLs, and the plugin is now gone from
+`Cargo.toml` — and would also fail D1's own verify criterion 3 (grep clean).
+Removed the one line rather than escalating, on the grounds that the prompt's
+intent ("the whole surface") and its definition of done are unambiguous, the
+change is byte-identical in kind to the sanctioned `default.json` edit, and no
+track owns `capabilities/**`. Flagged here and in the builder report for the
+orchestrator and reviewer to ratify or revert. Two adjacent notes from the
+same sweep: `bun remove @tauri-apps/plugin-updater` updated `bun.lock`
+(orchestrator-owned per ADR-006 — unavoidable if package.json and the lockfile
+are to stay consistent), and `@tauri-apps/plugin-process` (package.json:63) is
+now a fully dead dependency — its only consumer was the deleted updater
+component's `relaunch` call, and the Rust side never registered
+`tauri_plugin_process` at all, so the call could never have worked. Left in
+place; removing it is not D1 scope.
