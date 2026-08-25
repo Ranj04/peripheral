@@ -29,14 +29,29 @@ upstream maintainer — expect to carry our own patches. Inherits zero tests.
 
 ---
 
-## ADR-002 — PostHog telemetry: keep or strip
+## ADR-002 — PostHog telemetry: **STRIP**
 
-**Date:** 2026-08-18 · **Status:** OPEN — decide during Track C
+**Date:** 2026-08-18 · **Decided:** 2026-08-24 · **Status:** Accepted
 
-Upstream compiles PostHog telemetry into `lib.rs:52` despite "no trace"
-marketing. For a personal tool capturing meeting audio, phoning home is at odds
-with the point. Options: strip entirely, or gate behind an off-by-default flag.
-Recommend strip — there's no one to send analytics to.
+Upstream compiles PostHog telemetry into `lib.rs` despite "no trace" marketing.
+For a personal tool capturing meeting audio, phoning home is at odds with the
+point.
+
+**Decision: strip**, together with `tauri-plugin-machine-uid` — a device
+fingerprint has no purpose once analytics are gone. Implemented as part of
+Track D (ADR-017), not Track C's C5, because it lands in the same `lib.rs`
+sweep as the rename and doing it twice would conflict.
+
+What was actually verified before deciding (`src-tauri/src/lib.rs:35-67`):
+the key comes from `option_env!("POSTHOG_API_KEY")`, there is **no `.env` in
+the repo**, so our builds compile in an empty string — yet
+`.plugin(posthog_init(...))` is registered **unconditionally**, empty key and
+all. Whether an empty key actually transmits was not established and does not
+need to be: an analytics client nobody can receive from is dead weight in every
+build, and leaving it wired means the next person who sets that env var turns
+it on by accident.
+
+This closes the decision the C5 prompt asked the orchestrator to record.
 
 ---
 
@@ -586,6 +601,96 @@ no idea why it is there.
 still fails closed. `skip_children` is an unstable rustfmt option; if a future
 toolchain drops it, the fmt step will start reporting the fenced directory
 again, which is loud rather than silent.
+
+---
+
+## ADR-017 — Track D: make the fork something someone else can clone and run
+
+**Date:** 2026-08-24 · **Status:** Accepted · Supersedes ADR-003
+
+**Context.** Ranjiv's goal is a shippable build, clarified as: *runs locally,
+and someone else can be handed the repo and run it fully on their own Mac.*
+That is **source distribution**, not binary distribution — the recipient builds
+and signs locally, so Gatekeeper and notarization never enter it. This matters
+because this machine has only an *Apple Development* certificate, and obtaining
+a *Developer ID Application* certificate plus a notarytool credential are steps
+the orchestrator is not permitted to perform. Under source distribution, none
+of that is needed.
+
+The roadmap never scoped distribution. Track D adds it.
+
+**Decisions.**
+
+1. **Name: Peripheral, identifier `com.ranjivj.peripheral`.** Ranjiv chose this
+   over "Aside" — it matches the repository. **ADR-003 is superseded.** The
+   identifier is load-bearing beyond branding: C1 uses it as the Keychain
+   service name, and it determines the app-data directory.
+
+2. **The updater is removed, not repointed.** `tauri.conf.json` currently ships
+   `endpoints: ["https://pluely.com/api/update"]` with **upstream's minisign
+   pubkey**. That is the single most dangerous line for a fork: a build handed
+   to someone else would try to replace itself with upstream Pluely. There is no
+   Peripheral update server and no reason to run one for a source-built personal
+   tool, so the plugin and its config go.
+
+3. **The hosted API and licence paths are already inert; strip them anyway.**
+   `APP_ENDPOINT`, `PAYMENT_ENDPOINT` and `API_ACCESS_KEY` all come from
+   `option_env!` and there is **no `.env` in this repo**, so nothing is compiled
+   in — `shouldUsePluelyAPI()` is additionally off by default *and* gated on a
+   licence. So this is not a live phone-home. It is removed because a fork that
+   someone else runs should not carry a dormant path to upstream's paid service
+   and licence server that a stray environment variable would wake up.
+
+4. **The database file is renamed.** `lib.rs` hardcodes
+   `add_migrations("sqlite:pluely.db", …)`. Verified before deciding: the
+   database on this machine holds **0 conversations, 0 messages, 0 prompts** —
+   schema only — so renaming orphans nothing and needs no migration. If real
+   data appears before Track D lands, this decision must be revisited.
+
+**Sequencing — this is why Track D did not start with A, B and C.** The rename
+is 194 hits across 36 files in `src/` plus 10 in `src-tauri/src/`, touching
+files owned by all three tracks. It cannot run concurrently with them; it runs
+on a quiesced tree once A, B and C are merged. Track C's **C4** (config
+truth-up) is transferred into Track D, since it edits the same two files.
+
+**Consequences.** GPL-3.0 obligations are unchanged and in fact easier under
+source distribution: upstream attribution and the licence stay, and the
+modifications get noted. Track D owns no application logic — if the rename
+requires a behavioural change anywhere, that is an escalation.
+
+---
+
+## ADR-018 — Track C may add one listener to `app.context.tsx` (ratifies OBS-007)
+
+**Date:** 2026-08-24 · **Status:** Accepted
+
+**Context.** OBS-002 concluded the C1 Keychain migration needed **zero** frontend
+edits outside `src/lib/storage/**`, because every provider secret already flowed
+through `safeLocalStorage`. That was true for *adopting* the shim and false for
+*surfacing its failures*. The Track C builder said so itself in OBS-007 rather
+than quietly swallowing the error to stay inside the table, and Codex
+independently found the same gap as C2-003: when the very first key is added
+while the Keychain rejects writes, the cache rolls back to null, but
+`app.context.tsx` only updates provider state for truthy values and nothing
+listens for the failure — so the UI shows an unsaved credential until restart.
+
+Storage stays honest in that case; only in-session React state lies. That is
+still a credential the user believes is saved and is not.
+
+**Decision.** Track C may **additively** add one listener to
+`src/contexts/app.context.tsx`: subscribe to `SECURE_PERSIST_FAILED_EVENT`, clear
+provider state on a null rollback, surface a persistence error. Nothing else in
+that file.
+
+**Consequences.** This is the third ownership widening (after ADR-005, ADR-009,
+ADR-010) and they share a shape: the table was written from the roadmap's
+description of the work, and the work turned out to need one more file. That is
+not a flaw in the table so much as the cost of writing it before the code was
+understood — and in each case the track escalated instead of editing, which is
+the behaviour that makes the table worth keeping.
+
+Worth recording that the honest correction came from the builder here. It would
+have been easy to keep "zero frontend edits needed" as a small win from OBS-002.
 
 ---
 
