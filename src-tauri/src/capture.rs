@@ -47,15 +47,15 @@ impl Default for CaptureState {
 // downscale to a long-edge cap, then encode. The cap resolves as per-call
 // argument > environment variable > default.
 //
-// JPEG output is implemented but PNG remains the default, and the format is
-// selectable per call only — deliberately no environment override. The
-// built-in Claude provider template declares `"media_type": "image/png"` and
-// Anthropic's API rejects payloads whose bytes don't match the declared type,
-// so an ambient format flip turns every screenshot request into a 400 (review
-// finding C1-001). A caller that requests JPEG gets the real media type back
-// in `EncodedScreenshot` and owns propagating it. Flipping the default
-// requires the provider templates to change first — see OBS-003 in
-// docs/05-decisions.md.
+// JPEG output is implemented but deliberately unreachable from the command
+// surface: no environment override (C1-001) and no IPC parameter (C2-001).
+// The built-in Claude provider template declares `"media_type": "image/png"`
+// and Anthropic's API rejects payloads whose bytes don't match the declared
+// type, so any path that hands JPEG bytes to consumers that hard-code
+// image/png turns every screenshot request into a 400. The encoder and
+// `ScreenshotFormat` stay because C6 exposes the format parameter in the same
+// change that teaches the consumers to read `EncodedScreenshot.media_type` —
+// see OBS-003 in docs/05-decisions.md.
 pub const DEFAULT_MAX_LONG_EDGE: u32 = 2048;
 pub const DEFAULT_JPEG_QUALITY: u8 = 85;
 
@@ -161,6 +161,21 @@ fn encode_screenshot(
         base64: base64::engine::general_purpose::STANDARD.encode(bytes),
         media_type: format.media_type(),
     })
+}
+
+// The one encoding path behind the #[tauri::command] surface. It takes no
+// format or quality input on purpose: the shipped consumers hard-code
+// image/png over the bare base64 they receive (`useCompletion.ts`,
+// `useChatCompletion.ts` — both the invoke result and the captured-selection
+// event payload), so a JPEG selected across IPC ships mislabeled bytes
+// (finding C2-001, C1-001 through a second door). C6 reintroduces the
+// parameters in the same change that teaches those consumers to read
+// `EncodedScreenshot.media_type`.
+fn encode_screenshot_for_ipc(
+    image: RgbaImage,
+    max_long_edge: Option<u32>,
+) -> Result<EncodedScreenshot, String> {
+    encode_screenshot(image, max_long_edge, None, None)
 }
 
 #[tauri::command]
@@ -327,8 +342,6 @@ pub async fn capture_selected_area(
     coords: SelectionCoords,
     monitor_index: usize,
     max_long_edge: Option<u32>,
-    format: Option<ScreenshotFormat>,
-    jpeg_quality: Option<u8>,
 ) -> Result<EncodedScreenshot, String> {
     // Get the stored captured monitors
     let state = app.state::<CaptureState>();
@@ -356,7 +369,7 @@ pub async fn capture_selected_area(
     // Crop the image to the selected area, then downscale and encode
     let cropped = monitor_info.image.view(x, y, width, height).to_image();
 
-    let screenshot = encode_screenshot(cropped, max_long_edge, format, jpeg_quality)?;
+    let screenshot = encode_screenshot_for_ipc(cropped, max_long_edge)?;
 
     captured_monitors.clear();
     drop(captured_monitors);
@@ -387,8 +400,6 @@ pub async fn capture_selected_area(
 pub async fn capture_to_base64(
     window: tauri::WebviewWindow,
     max_long_edge: Option<u32>,
-    format: Option<ScreenshotFormat>,
-    jpeg_quality: Option<u8>,
 ) -> Result<String, String> {
     let monitor_fallback = window
         .current_monitor()
@@ -501,8 +512,7 @@ pub async fn capture_to_base64(
             .capture_image()
             .map_err(|e| format!("Failed to capture image: {}", e))?;
 
-        encode_screenshot(image, max_long_edge, format, jpeg_quality)
-            .map(|screenshot| screenshot.base64)
+        encode_screenshot_for_ipc(image, max_long_edge).map(|screenshot| screenshot.base64)
     })
     .await
     .map_err(|e| format!("Task panicked: {}", e))?
@@ -647,6 +657,26 @@ mod tests {
     fn format_env_var_is_inert() {
         std::env::set_var("ASIDE_SCREENSHOT_FORMAT", "jpeg");
         let out = encode_screenshot(synthetic_screenshot(64, 64), None, None, None).unwrap();
+        std::env::remove_var("ASIDE_SCREENSHOT_FORMAT");
+
+        assert_eq!(out.media_type, "image/png");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&out.base64)
+            .unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    // Regression guard for C2-001: `format` used to be an argument on the
+    // capture commands, so `invoke(..., { format: "jpeg" })` returned JPEG
+    // bytes that the completion hooks label image/png — C1-001 through a
+    // second door. Both commands now encode through
+    // `encode_screenshot_for_ipc`, which has no format input at all; whatever
+    // a caller sends alongside it (unknown IPC arguments are dropped, env
+    // vars are inert), the command surface yields PNG.
+    #[test]
+    fn command_surface_cannot_yield_jpeg() {
+        std::env::set_var("ASIDE_SCREENSHOT_FORMAT", "jpeg");
+        let out = encode_screenshot_for_ipc(synthetic_screenshot(64, 64), None).unwrap();
         std::env::remove_var("ASIDE_SCREENSHOT_FORMAT");
 
         assert_eq!(out.media_type, "image/png");
