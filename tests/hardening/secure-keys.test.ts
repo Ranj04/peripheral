@@ -361,6 +361,122 @@ describe("failed writes are rolled back, not swallowed", () => {
   });
 });
 
+describe("overlapping writes (C2-001)", () => {
+  const NEW_SECRET = JSON.stringify({
+    provider: "openai",
+    variables: { API_KEY: "sk-test-new456" },
+  });
+
+  it("serialises writes to one key so call order decides the durable value", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    // A faithful keychain: a save's value lands when the OS call completes.
+    // The first save is held open so the second is issued while it is still
+    // in flight — the reviewer's scenario, with completion order inverted.
+    let releaseFirstSave!: () => void;
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    let saves = 0;
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key, value } = (args ?? {}) as { key: string; value?: string };
+      if (cmd === "keychain_save") {
+        saves += 1;
+        if (saves === 1) await firstSaveGate;
+        keychain.set(key, value as string);
+        return null;
+      }
+      if (cmd === "keychain_get") return keychain.get(key) ?? null;
+      if (cmd === "keychain_remove") {
+        keychain.delete(key);
+        return null;
+      }
+      throw new Error(`unexpected command: ${String(cmd)}`);
+    });
+
+    const first = shim.setSecureItem(SELECTED_AI_KEY, SECRET);
+    const second = shim.setSecureItem(SELECTED_AI_KEY, NEW_SECRET);
+    await flushMicrotasks();
+
+    // The newer write must not reach the Keychain while the older one is
+    // still in flight — that overlap is what let an older value land last.
+    expect(saves).toBe(1);
+
+    releaseFirstSave();
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(true);
+
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+  });
+
+  it("does not make unrelated keys wait on each other's writes", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    // Hold the AI key's save open forever; the STT key's write must still
+    // complete — the serialisation is per key, not a global lock.
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key, value } = (args ?? {}) as { key: string; value?: string };
+      if (cmd === "keychain_save" && key === SELECTED_AI_KEY) {
+        return new Promise(() => {});
+      }
+      if (cmd === "keychain_save") {
+        keychain.set(key, value as string);
+        return null;
+      }
+      if (cmd === "keychain_get") return keychain.get(key) ?? null;
+      return null;
+    });
+
+    void shim.setSecureItem(SELECTED_AI_KEY, SECRET);
+    await expect(shim.setSecureItem(SELECTED_STT_KEY, SECRET)).resolves.toBe(
+      true
+    );
+    expect(keychain.get(SELECTED_STT_KEY)).toBe(SECRET);
+  });
+
+  it("stays silent when a failed write rolls back to what was already shown", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    keychain.set(SELECTED_AI_KEY, SECRET);
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key } = (args ?? {}) as { key: string };
+      if (cmd === "keychain_save") throw new Error("Keychain locked");
+      if (cmd === "keychain_get") return keychain.get(key) ?? null;
+      return null;
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failures: string[] = [];
+    fakeWindow.addEventListener(shim.SECURE_PERSIST_FAILED_EVENT, (e) => {
+      failures.push((e as CustomEvent<{ key: string }>).detail.key);
+    });
+    const reverts: Array<string | null> = [];
+    fakeWindow.addEventListener("storage", (e) => {
+      reverts.push((e as FakeStorageEvent).key);
+    });
+
+    // Re-writing the value that is already durable (app.context re-persists
+    // whatever it re-reads after a revert) fails, but nothing changed: no
+    // events, or the revert would re-trigger the write in a loop.
+    await expect(shim.setSecureItem(SELECTED_AI_KEY, SECRET)).resolves.toBe(
+      false
+    );
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(failures).toEqual([]);
+    expect(reverts).toEqual([]);
+    errorSpy.mockRestore();
+  });
+});
+
 describe("window-to-window synchronisation", () => {
   it("dispatches synthetic storage events after hydration so app.context reloads", async () => {
     stubEnvironment();
@@ -393,6 +509,57 @@ describe("window-to-window synchronisation", () => {
     await flushMicrotasks();
 
     expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+  });
+
+  it("re-reads instead of applying a refresh made stale by a local write", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    keychain.set(SELECTED_AI_KEY, SECRET);
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    // Hold the refresh's keychain_get open while a local write completes:
+    // the value it eventually returns predates the write and must not
+    // overwrite the write's cache and durable state.
+    let releaseStaleGet!: (value: string | null) => void;
+    const staleGet = new Promise<string | null>((resolve) => {
+      releaseStaleGet = resolve;
+    });
+    let gets = 0;
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key, value } = (args ?? {}) as { key: string; value?: string };
+      if (cmd === "keychain_get") {
+        gets += 1;
+        return gets === 1 ? staleGet : keychain.get(key) ?? null;
+      }
+      if (cmd === "keychain_save") {
+        keychain.set(key, value as string);
+        return null;
+      }
+      if (cmd === "keychain_remove") {
+        keychain.delete(key);
+        return null;
+      }
+      throw new Error(`unexpected command: ${String(cmd)}`);
+    });
+
+    fakeWindow.dispatchEvent(
+      new FakeStorageEvent("storage", { key: SELECTED_AI_KEY, newValue: `${MARKER_PREFIX}:y` })
+    );
+    await flushMicrotasks();
+
+    const NEW_SECRET = JSON.stringify({
+      provider: "openai",
+      variables: { API_KEY: "sk-test-new456" },
+    });
+    await expect(shim.setSecureItem(SELECTED_AI_KEY, NEW_SECRET)).resolves.toBe(
+      true
+    );
+
+    releaseStaleGet(SECRET);
+    await flushMicrotasks();
+
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(NEW_SECRET);
   });
 });
 

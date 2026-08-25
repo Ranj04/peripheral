@@ -35,8 +35,9 @@ export const SECURE_PERSIST_FAILED_EVENT = "secure-storage-persist-failed";
 // the Keychain confirms. `durable` records what would actually survive a
 // restart — the last verified Keychain state, or a plaintext copy still in
 // localStorage — and is what a failed write rolls the cache back to.
-// `pendingWrites` holds the in-flight write per key so hydration can wait
-// for a racing write's outcome instead of assuming it succeeded.
+// `pendingWrites` holds the newest queued write per key: writes to one key
+// are chained behind each other (see persist), and hydration waits on the
+// chain instead of assuming a racing write succeeded.
 //
 // The one rule with no exception in this file: a plaintext value in
 // localStorage is only ever replaced by a marker after the Keychain copy has
@@ -44,6 +45,10 @@ export const SECURE_PERSIST_FAILED_EVENT = "secure-storage-persist-failed";
 const cache = new Map<string, string | null>();
 const durable = new Map<string, string | null>();
 const pendingWrites = new Map<string, Promise<boolean>>();
+// Bumped every time a write for the key settles. Lets the cross-window
+// refresh detect a write that completed while its own keychain_get was in
+// flight — the read is stale then, and must be retried, not applied.
+const writeEpoch = new Map<string, number>();
 let hydrated = false;
 let hydration: Promise<void> | null = null;
 let suppressStorageEvents = false;
@@ -122,13 +127,22 @@ async function settledWrites(key: string): Promise<void> {
 }
 
 // Persist `value` (null = removal) to the Keychain and verify it by reading
-// it back. Only the newest write for a key acts on its outcome: success
-// records the new durable state and replaces any plaintext copy with a
-// marker; failure rolls the optimistic cache entry back to the last durable
-// state and notifies the window, so the UI re-reads and visibly reverts
-// instead of showing a value that was never saved.
+// it back. Writes to the same key are serialised: each one waits for the
+// previous write on that key to settle before touching the Keychain, so
+// invocation order — not completion order — decides the durable value. The
+// chain is per key; unrelated keys never wait on each other.
+//
+// A write that completes with a newer write queued behind it still records
+// its outcome (durable state, marker) — at that instant it IS the verified
+// Keychain state, and the queued write will supersede it in turn. Failure
+// handling is newest-only: rolling the cache back to the last durable state
+// and notifying the window is only correct when no newer write is pending,
+// and the events are skipped entirely when the rollback changes nothing —
+// app.context.tsx re-persists what it re-reads on storage events, so
+// notifying about a no-op revert would ping-pong failed writes forever.
 function persist(key: string, value: string | null): Promise<boolean> {
-  const write: Promise<boolean> = Promise.resolve().then(async () => {
+  const prior = pendingWrites.get(key) ?? Promise.resolve(true);
+  const write: Promise<boolean> = prior.then(async () => {
     try {
       if (value === null) {
         await invoke("keychain_remove", { key });
@@ -139,21 +153,21 @@ function persist(key: string, value: string | null): Promise<boolean> {
       if (readBack !== value) {
         throw new Error("Keychain read-back does not match the write");
       }
-      if (pendingWrites.get(key) === write) {
-        durable.set(key, value);
-        // Marker bump, not the value: replaces any plaintext copy (safe now
-        // that the Keychain copy is verified) and signals other windows.
-        if (value === null) {
-          rawRemove(key);
-        } else {
-          rawSet(key, marker());
-        }
+      durable.set(key, value);
+      // Marker bump, not the value: replaces any plaintext copy (safe now
+      // that the Keychain copy is verified) and signals other windows.
+      if (value === null) {
+        rawRemove(key);
+      } else {
+        rawSet(key, marker());
       }
       return true;
     } catch (error) {
       // `error` is a keychain.rs message or our own line above — no secrets.
       console.error(`Failed to persist ${key} to the Keychain:`, error);
       if (pendingWrites.get(key) === write) {
+        const hadEntry = cache.has(key);
+        const before = cache.get(key) ?? null;
         if (durable.has(key)) {
           cache.set(key, durable.get(key) ?? null);
         } else {
@@ -161,11 +175,14 @@ function persist(key: string, value: string | null): Promise<boolean> {
           // so hydrateKey treats the failed write as never having happened.
           cache.delete(key);
         }
-        notifyPersistFailed(key);
-        notifySameWindow(key);
+        if (cache.has(key) !== hadEntry || (cache.get(key) ?? null) !== before) {
+          notifyPersistFailed(key);
+          notifySameWindow(key);
+        }
       }
       return false;
     } finally {
+      writeEpoch.set(key, (writeEpoch.get(key) ?? 0) + 1);
       if (pendingWrites.get(key) === write) {
         pendingWrites.delete(key);
       }
@@ -287,11 +304,21 @@ if (typeof window !== "undefined" && isTauri()) {
     const key = e.key;
     void (async () => {
       // An in-flight local write settles first, so the refresh reads the
-      // Keychain's final word rather than a value about to change.
-      await settledWrites(key);
-      const value = await invoke<string | null>("keychain_get", { key });
-      cache.set(key, value);
-      durable.set(key, value);
+      // Keychain's final word rather than a value about to change. A write
+      // that starts or settles while the read is in flight makes the read
+      // stale — its outcome is the newer truth, so read again instead of
+      // applying it.
+      for (;;) {
+        await settledWrites(key);
+        const epoch = writeEpoch.get(key) ?? 0;
+        const value = await invoke<string | null>("keychain_get", { key });
+        if (pendingWrites.has(key) || (writeEpoch.get(key) ?? 0) !== epoch) {
+          continue;
+        }
+        cache.set(key, value);
+        durable.set(key, value);
+        break;
+      }
       notifySameWindow(key);
     })().catch((error) => {
       console.error(`Secure storage refresh failed for ${key}:`, error);

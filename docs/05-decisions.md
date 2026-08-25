@@ -841,3 +841,21 @@ optimistic reading. Zero edits were needed to *adopt* the shim; correct
 *surfacing* of persistence failure needs the one listener above. Requesting
 the orchestrator either widen Track C's table to cover it or schedule it as
 a follow-up alongside OBS-005.
+
+**OBS-008 — the app has no user-visible error channel, so ADR-018's
+"surface a persistence error" bottoms out at `console.error` plus the
+honest revert.** *2026-08-24, Track C builder (Claude).* The ADR-018
+listener is in (`app.context.tsx`): on a persist failure it logs the
+failed key and, when the rollback target is empty, clears the optimistic
+provider state, so the UI never keeps showing a credential that was not
+saved — the user sees their entry visibly not stick. What it cannot do is
+show them a *message saying why*: the codebase ships no toast library, no
+`@tauri-apps/plugin-dialog`, and no error-banner component (checked:
+`sonner`/`react-hot-toast` absent from `package.json`, no `alert()` usage
+anywhere in `src/`, and `window.alert` is not reliably implemented in
+WKWebView). Building any of those exceeds ADR-018's "nothing beyond this
+listener", and adding a dependency is orchestrator-owned territory
+(ADR-006). When some track next owns a settings-surface change, wiring the
+message "couldn't save to the Keychain — your change was not kept" to
+`SECURE_PERSIST_FAILED_EVENT` is a one-listener task with the interface
+already exported.

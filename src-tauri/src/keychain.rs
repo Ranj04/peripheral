@@ -36,8 +36,10 @@ const FRONTEND_KEYS: &[&str] = &[
 const SECURE_STORAGE_KEY: &str = "secure_storage";
 
 // No Debug derive: this struct holds the license key, and a stray `{:?}` in
-// an error path must not be able to print it.
-#[derive(Serialize, Deserialize, Default)]
+// an error path must not be able to print it. PartialEq exists solely so a
+// surviving legacy file can be compared against the Keychain copy before
+// deletion; it prints nothing.
+#[derive(Serialize, Deserialize, Default, PartialEq)]
 pub struct SecureStorage {
     pub license_key: Option<String>,
     pub instance_id: Option<String>,
@@ -123,16 +125,27 @@ pub fn legacy_storage_path(app: &AppHandle) -> Result<PathBuf, String> {
 /// only after the Keychain write is read back and matches. On any migration
 /// failure the file stays put and migration is retried on the next load.
 /// A deletion that failed after a verified migration is retried on every
-/// later load: once the Keychain copy is in hand, any surviving legacy file
-/// is a stale plaintext duplicate.
+/// later load — but only when the file still matches the Keychain copy
+/// field for field. A file that differs was not written by our migration
+/// (e.g. a downgrade to a file-based release saved a different license), so
+/// which copy the user wants is unknowable here: the file is preserved and
+/// the mismatch reported, never resolved by deletion.
 pub fn load_secure_storage(
     store: &dyn SecretStore,
     legacy_path: &Path,
 ) -> Result<LoadedStorage, String> {
     if let Some(json) = store.get(SECURE_STORAGE_KEY)? {
-        let storage = serde_json::from_str(&json)
+        let storage: SecureStorage = serde_json::from_str(&json)
             .map_err(|e| format!("Failed to parse storage file: {}", e))?;
-        remove_legacy_file(legacy_path);
+        if legacy_file_matches(legacy_path, &storage) {
+            remove_legacy_file(legacy_path);
+        } else if legacy_path.exists() {
+            // Deliberately content-free: which values differ must never
+            // reach a log line.
+            eprintln!(
+                "secure_storage.json does not match the Keychain copy; keeping the file untouched"
+            );
+        }
         return Ok(LoadedStorage::Found(storage));
     }
 
@@ -170,6 +183,24 @@ pub fn store_secure_storage(
         .map_err(|e| format!("Failed to serialize storage: {}", e))?;
     store.set(SECURE_STORAGE_KEY, &serialized)?;
     Ok(matches!(store.get(SECURE_STORAGE_KEY)?, Some(read_back) if read_back == serialized))
+}
+
+/// True only when the legacy file exists, parses, and its fields equal the
+/// Keychain copy — the one state in which the file is provably the stale
+/// duplicate our own migration left behind. Absent, unreadable, or
+/// unparseable files, and files with different content, all return false:
+/// never delete what could not be compared.
+fn legacy_file_matches(legacy_path: &Path, keychain_copy: &SecureStorage) -> bool {
+    if !legacy_path.exists() {
+        return false;
+    }
+    match fs::read_to_string(legacy_path) {
+        Ok(content) => matches!(
+            serde_json::from_str::<SecureStorage>(&content),
+            Ok(file_copy) if file_copy == *keychain_copy
+        ),
+        Err(_) => false,
+    }
 }
 
 /// Delete the legacy plaintext file. Call only after a verified Keychain
@@ -357,6 +388,54 @@ mod tests {
         };
         assert_eq!(storage.license_key.as_deref(), Some("lk-1"));
         assert!(!file.0.exists());
+    }
+
+    #[test]
+    fn keychain_hit_keeps_a_legacy_file_with_different_content() {
+        // Migrate licence A, downgrade to a file-based release that writes
+        // licence B, upgrade again: the Keychain answers with A, and the
+        // file holding B is the only copy of B in existence.
+        let store = MemStore::default();
+        store.set(SECURE_STORAGE_KEY, LEGACY_JSON).unwrap();
+        let file = TempFile::named("conflict");
+        file.write(
+            r#"{"license_key":"lk-other","instance_id":"id-other","selected_pluely_model":null}"#,
+        );
+
+        let loaded = load_secure_storage(&store, &file.0).unwrap();
+        let LoadedStorage::Found(storage) = loaded else {
+            panic!("expected Found");
+        };
+        // The Keychain copy is served, and the differing file survives.
+        assert_eq!(storage.license_key.as_deref(), Some("lk-1"));
+        assert!(file.0.exists());
+        assert!(fs::read_to_string(&file.0).unwrap().contains("lk-other"));
+    }
+
+    #[test]
+    fn keychain_hit_deletes_a_matching_legacy_file_despite_formatting() {
+        // Same fields, different key order and whitespace: still provably
+        // the stale duplicate, so the retry-deletion must go through.
+        let store = MemStore::default();
+        store.set(SECURE_STORAGE_KEY, LEGACY_JSON).unwrap();
+        let file = TempFile::named("reformatted");
+        file.write("{ \"instance_id\": \"id-1\",\n  \"license_key\": \"lk-1\" }");
+
+        let loaded = load_secure_storage(&store, &file.0).unwrap();
+        assert!(matches!(loaded, LoadedStorage::Found(_)));
+        assert!(!file.0.exists());
+    }
+
+    #[test]
+    fn keychain_hit_keeps_an_unparseable_legacy_file() {
+        let store = MemStore::default();
+        store.set(SECURE_STORAGE_KEY, LEGACY_JSON).unwrap();
+        let file = TempFile::named("uncomparable");
+        file.write("not json");
+
+        let loaded = load_secure_storage(&store, &file.0).unwrap();
+        assert!(matches!(loaded, LoadedStorage::Found(_)));
+        assert!(file.0.exists());
     }
 
     #[cfg(unix)]
