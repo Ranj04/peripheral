@@ -2,9 +2,11 @@ import curl2Json from "@bany/curl-to-json";
 import type { Message, TYPE_PROVIDER } from "@/types";
 import {
   buildDynamicMessages,
-  deepVariableReplacer,
   extractVariables,
 } from "@/lib/functions/common.function";
+import { MARKDOWN_FORMATTING_INSTRUCTIONS } from "@/config/constants";
+import { LANGUAGES, RESPONSE_LENGTHS } from "@/lib/response-settings.constants";
+import { getResponseSettings } from "@/lib/storage/response-settings.storage";
 import type { ToolModelRequester, ToolProtocol } from "./types";
 
 interface ParsedCurl {
@@ -51,6 +53,61 @@ function parseCurl(curl: string): ParsedCurl {
       }`
     );
   }
+}
+
+function buildEnhancedSystemPrompt(baseSystemPrompt?: string): string {
+  const responseSettings = getResponseSettings();
+  const prompts: string[] = [];
+
+  if (baseSystemPrompt) {
+    prompts.push(baseSystemPrompt);
+  }
+
+  const lengthOption = RESPONSE_LENGTHS.find(
+    (option) => option.id === responseSettings.responseLength
+  );
+  if (lengthOption?.prompt?.trim()) {
+    prompts.push(lengthOption.prompt);
+  }
+
+  const languageOption = LANGUAGES.find(
+    (option) => option.id === responseSettings.language
+  );
+  if (languageOption?.prompt?.trim()) {
+    prompts.push(languageOption.prompt);
+  }
+
+  prompts.push(MARKDOWN_FORMATTING_INSTRUCTIONS);
+
+  return prompts.join(" ");
+}
+
+function replaceTemplateVariables(
+  node: unknown,
+  variables: Record<string, string>
+): unknown {
+  if (typeof node === "string") {
+    let result = node;
+    for (const [key, value] of Object.entries(variables)) {
+      result = result.replace(
+        new RegExp(`\\{\\{${key}\\}\\}`, "g"),
+        () => value
+      );
+    }
+    return result;
+  }
+  if (Array.isArray(node)) {
+    return node.map((item) => replaceTemplateVariables(item, variables));
+  }
+  if (isRecord(node)) {
+    return Object.fromEntries(
+      Object.entries(node).map(([key, value]) => [
+        key,
+        replaceTemplateVariables(value, variables),
+      ])
+    );
+  }
+  return node;
 }
 
 export function getToolProtocol(
@@ -115,9 +172,9 @@ export function createCurlToolTransport({
         value,
       ])
     ),
-    SYSTEM_PROMPT: systemPrompt ?? "",
+    SYSTEM_PROMPT: buildEnhancedSystemPrompt(systemPrompt),
   };
-  const baseBody = deepVariableReplacer(
+  const baseBody = replaceTemplateVariables(
     { ...curlJson.data, [messagesKey]: dynamicMessages },
     variables
   ) as Record<string, unknown>;
@@ -126,8 +183,8 @@ export function createCurlToolTransport({
     throw new Error("Failed to build messages for tool request");
   }
 
-  const url = deepVariableReplacer(curlJson.url ?? "", variables) as string;
-  const headers = deepVariableReplacer(
+  const url = replaceTemplateVariables(curlJson.url ?? "", variables) as string;
+  const headers = replaceTemplateVariables(
     curlJson.header ?? {},
     variables
   ) as Record<string, string>;
