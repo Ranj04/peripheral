@@ -18,12 +18,12 @@ BASE="${ASIDE_BASE_BRANCH:-main}"
 WT="$ROOT/../aside-track-$TRACK"
 OUT="$ROOT/.review/$TRACK/$ROUND"
 
-# Track A + C are built by Claude → reviewed by Codex.
+# Tracks A, C and D are built by Claude → reviewed by Codex.
 # Track B is built by Codex → reviewed by Claude.
 case "$TRACK" in
-  a|c) REVIEWER=codex  ;;
-  b)   REVIEWER=claude ;;
-  *)   echo "unknown track: $TRACK" >&2; exit 1 ;;
+  a|c|d) REVIEWER=codex  ;;
+  b)     REVIEWER=claude ;;
+  *)     echo "unknown track: $TRACK" >&2; exit 1 ;;
 esac
 
 [[ "$ROUND" =~ ^[12]$ ]] || {
