@@ -196,8 +196,14 @@ fmt_changed() {
   [[ -n "$files" ]] || return 0
   edition="$(sed -n 's/^edition[[:space:]]*=[[:space:]]*"\([0-9]*\)".*/\1/p' \
              src-tauri/Cargo.toml 2>/dev/null | head -1)"
+  # skip_children=true is load-bearing, not a nicety: rustfmt follows `mod`
+  # declarations, so checking lib.rs would recurse into the fenced
+  # src-tauri/src/speaker/** and report diffs in code nobody is allowed to fix.
+  # Without it, every branch that touches lib.rs fails fmt forever. Verified
+  # that it still catches real misformatting in the named file.
   # shellcheck disable=SC2086
-  printf '%s\n' "$files" | xargs rustfmt --check --edition "${edition:-2021}"
+  printf '%s\n' "$files" \
+    | xargs rustfmt --check --edition "${edition:-2021}" --config skip_children=true
 }
 
 # ===========================================================================
