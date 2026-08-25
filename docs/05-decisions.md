@@ -507,6 +507,51 @@ gives the query-time measurement criterion 1 asks for.
 
 ---
 
+## ADR-015 — C2-001: the orchestrator named one door and there were three
+
+**Date:** 2026-08-24 · **Status:** Accepted · Closes C2's review
+
+**Context.** Round 1 of Track C's review found that JPEG bytes could be produced
+while consumers labelled them `image/png`. The orchestrator upheld it and gave a
+specific instruction: *remove the environment-variable opt-in so the unsafe path
+is unreachable from a running app.* The builder did exactly that. Round 2 then
+found the same defect through `capture_to_base64`'s `format` argument. The
+instruction had named one door; there were more.
+
+**Decision.** Uphold C2-001 and close it by removing format selection from the
+**whole IPC surface**, not the one command named:
+
+- `format` removed from `capture_to_base64` **and** `capture_selected_area` —
+  the builder identified the latter as a third door, since its
+  `captured-selection` event emits bare base64 straight to listeners in
+  `useCompletion.ts:923` and `useChatCompletion.ts:625` that label it PNG.
+- `jpeg_quality` removed from both signatures. Provably inert once `format` is
+  unreachable, and a knob that cannot do anything is the same misleading surface
+  this round was about. The builder flagged this as its one deviation and
+  offered a revert; the deviation is **approved**.
+- The `ScreenshotFormat` enum, JPEG encoder and all tests are retained. C6
+  reintroduces both parameters together with consumers that read
+  `EncodedScreenshot`.
+
+**Why this is recorded as a decision and not just a fix.** Two rounds in a row,
+a real defect survived because an instruction was followed literally and
+correctly. The first time, the orchestrator wrote the narrow instruction; the
+second time, the builder generalised from the stated *goal* instead and closed
+all three doors. The second behaviour is the one to keep. An instruction that
+names a specific remedy should be read as *the goal, with an example*, and a
+builder that finds another instance of the same defect class should say so
+rather than stopping at the letter.
+
+**Verification.** Because the fix grew beyond what was sanctioned, it received a
+scoped adversarial pass from Codex outside the two-round structure — not a third
+round of disagreement, a check on an expanded change. Result: **zero findings** —
+"JPEG is unreachable over IPC, removed parameters have no shipped callers, named
+tests remain intact, and verification passes." No shipped caller passed either
+parameter (`Overlay.tsx:57` sends only `coords` and `monitorIndex`), so runtime
+behaviour is unchanged.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
@@ -532,3 +577,129 @@ absolute for the rest of the project.
 Not actioned: it belongs to no current track, and hard rule 2 forbids fixing it
 outside one. If Ranjiv wants it, the natural home is a Track C item (C0) run
 before A and B start, so every later track inherits an absolute gate.
+
+**OBS-002 — ESCALATION: C1 (keys → Keychain) is unexecutable as specified.**
+*2026-08-24, Track C builder (Claude).* C1's premise is that
+`tauri-plugin-keychain` "is already registered in the Rust layer but never
+called from the frontend", so the frontend can just start calling it. That is
+false on desktop. Evidence, from the crate source that Cargo.lock actually
+resolves (`tauri-plugin-keychain` 2.0.2, the newest published version —
+checked crates.io 2026-08-24; repo `lindongchen/tauri-plugin-keychain`):
+
+- `src/lib.rs` of the plugin: the `invoke_handler` line is **commented out**
+  (`// .invoke_handler(tauri::generate_handler![commands::keychain])`) and
+  `mod commands` likewise. `init()` registers **no commands at all**.
+- `src/desktop.rs`: `pub struct Keychain<R>(AppHandle<R>)` with **zero
+  methods**. The plugin is implemented only for iOS/Android
+  (`src/mobile.rs`, via `run_mobile_plugin`).
+- Consequence: on macOS, `invoke("plugin:keychain|get_item")` (and save/
+  remove) fails with *command not found*. The permission entries in
+  `src-tauri/capabilities/default.json:12-15` name commands that are never
+  registered on desktop. The registration at `src-tauri/src/lib.rs:53` is a
+  no-op shell.
+
+So real Keychain support must be written in Rust. Track C owns
+`src-tauri/src/keychain.rs` (new file) — but wiring it up requires paths the
+ownership table omits, and per ADR-005 / hard rule 3 that is an escalation,
+not a licence:
+
+1. `src-tauri/src/lib.rs` — `mod keychain;` plus entries in
+   `generate_handler![]`. Not owned by any track.
+2. `src-tauri/Cargo.toml` — a real keychain dependency. Suggest
+   `keyring = "3"` (uses security-framework on macOS, actively maintained).
+   Shelling out to `/usr/bin/security` would avoid the dependency but leaks
+   secrets via `ps` argv, so it is not recommended. `Cargo.toml` is shared
+   across all three tracks — same conflict class as `package.json`
+   (ADR-006), so it should be an orchestrator edit on `main`.
+3. The **license half** of C1 additionally requires
+   `src-tauri/src/activate.rs`: the C1 text attributes `secure_storage.json`
+   to `api.rs`, but `api.rs` only holds a duplicate *reader*
+   (`get_stored_credentials`, api.rs:35-81). The commands that **write** the
+   plaintext file — `secure_storage_save/get/remove` — live at
+   activate.rs:67-151, which no track owns.
+
+What does **not** need widening: the frontend. All localStorage persistence
+of provider secrets (`curl_selected_ai_provider` /
+`curl_selected_stt_provider`, written in `src/contexts/app.context.tsx`)
+flows through `safeLocalStorage` in `src/lib/storage/helper.ts`, which Track
+C owns outright. The frontend migration can be done entirely inside
+`src/lib/storage/**` once a working keychain command surface exists.
+
+Requested decision: (a) orchestrator adds `keyring = "3"` to
+`src-tauri/Cargo.toml` on `main`; (b) Track C granted additive-only lines in
+`src-tauri/src/lib.rs` (one `mod`, handler entries) and ownership of the
+three `secure_storage_*` functions in `activate.rs` (or orchestrator moves
+their bodies to `keychain.rs` and C takes it from there); (c) the dead
+`tauri_plugin_keychain` registration and its capability entries get removed
+by whoever ends up owning those lines. C1 is parked until this is decided.
+Track C proceeds with C2 (independent).
+
+**OBS-003 — C2 ships JPEG support but cannot default to it: provider
+templates hardcode PNG mime types.** *2026-08-24, Track C builder (Claude).
+Revised same day in round 2 per finding C1-001 and the orchestrator's
+adjudication.*
+C2 says "downscale on the long edge and encode JPEG". The downscale is
+default-on (2048px long edge cap, 82.8% payload reduction measured on a
+synthetic 5K capture — see `capture.rs` tests). JPEG encoding is implemented,
+but the **default stays PNG**, because the screenshot bytes flow into curl
+templates Track C does not own:
+
+- `src/config/ai-providers.constants.ts:24` — the built-in `claude` provider
+  uses Anthropic's native Messages API with
+  `"media_type": "image/png"`. Anthropic validates the declared media type
+  against the actual bytes, so JPEG bytes under that template are a hard 400
+  on every screenshot request. This alone forbids a silent default flip.
+- The other nine built-in templates label the payload
+  `data:image/png;base64,{{IMAGE}}` (mostly tolerated by OpenAI-compatible
+  servers, which sniff bytes, but the label would be a lie).
+- That file is Track B's additive-extend surface; Track C may not touch it.
+
+Round-2 revision (C1-001, upheld): the `ASIDE_SCREENSHOT_FORMAT` environment
+variable is **removed** — a user-settable switch that 400s the default
+provider's vision requests is a footgun even when documented (`capture.rs`
+test `format_env_var_is_inert` guards against reintroduction). JPEG is now
+reachable only by code: the capture commands take an explicit `format`
+argument, and the encoder returns the actual media type alongside the bytes
+(`EncodedScreenshot` in `capture.rs`), so the C6 flip propagates a value
+instead of hunting hardcoded strings. `capture_selected_area` already returns
+the pair — its return value has no current consumer (`Overlay.tsx:57` drops
+it), and the `captured-selection` event payload stays a bare string for the
+existing listeners. `capture_to_base64` still returns the bare string because
+the completion hooks consume it as one (`useCompletion.ts:894`,
+`useChatCompletion.ts` — outside Track C); C6 switches it to the pair in the
+same round the hooks learn to read it.
+
+Mime-label sites for C6 to sweep (each verified by grep and call-chain in
+round 2):
+
+- The ten `image/png` labels in `src/config/ai-providers.constants.ts`
+  (a modification of Track B's additive surface — orchestrator-coordinated).
+- Hardcoded `data:image/png` data URLs in the completion hooks, and the
+  overlay preview (`src/pages/app/components/speech/index.tsx:289` — WebKit
+  sniffs content, so either format renders).
+- The hosted-API path labels image payloads `data:image/jpeg;base64` while
+  the capture pipeline feeds it PNG bytes: `chat_stream_response`
+  (`src-tauri/src/api.rs:538,549`, inherited — present on `main`), reached
+  when hosted mode is active (`shouldUsePluelyAPI()`) via `fetchAIResponse` →
+  `fetchPluelyAIResponse` (`src/lib/functions/ai-response.function.ts:107`),
+  which the completion hooks call with screenshots from `capture_to_base64`
+  (`src/hooks/useCompletion.ts:616-622`). Mislabeled today, self-correcting
+  once JPEG is the default; `api.rs` is Track C-owned, so these two lines are
+  C's to fix in C6.
+- The dev provider-creation form's example template hardcodes
+  `data:image/jpeg;base64,{{IMAGE}}`
+  (`src/pages/dev/components/ai-configs/CreateEditProvider.tsx:110`), so a
+  user who copies the example inherits the same mislabel in reverse.
+
+For the orchestrator: to capture the remaining ~3-4x (JPEG q85 vs downscaled
+PNG), coordinate the sweep above in the same round that Track C flips
+`resolved_format`'s fallback to `Jpeg` (deferred item C6). Until then the
+default is size-safe and provider-safe.
+
+The default cap is 2048 deliberately: it is OpenAI's own long-edge ceiling
+and above Anthropic's 1568, so a capped capture is never smaller than what
+the provider's server-side pipeline would reduce it to anyway — the size win
+provably cannot cost answer accuracy. The 10-case real-screenshot fixture in
+C2's verify text still needs a human-run pass (needs real keys + captures);
+if it holds, dropping the cap to 1568 raises the reduction to ~90% and is a
+one-constant change.
