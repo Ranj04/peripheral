@@ -236,3 +236,59 @@ absolute for the rest of the project.
 Not actioned: it belongs to no current track, and hard rule 2 forbids fixing it
 outside one. If Ranjiv wants it, the natural home is a Track C item (C0) run
 before A and B start, so every later track inherits an absolute gate.
+
+**OBS-002 — ESCALATION: C1 (keys → Keychain) is unexecutable as specified.**
+*2026-08-24, Track C builder (Claude).* C1's premise is that
+`tauri-plugin-keychain` "is already registered in the Rust layer but never
+called from the frontend", so the frontend can just start calling it. That is
+false on desktop. Evidence, from the crate source that Cargo.lock actually
+resolves (`tauri-plugin-keychain` 2.0.2, the newest published version —
+checked crates.io 2026-08-24; repo `lindongchen/tauri-plugin-keychain`):
+
+- `src/lib.rs` of the plugin: the `invoke_handler` line is **commented out**
+  (`// .invoke_handler(tauri::generate_handler![commands::keychain])`) and
+  `mod commands` likewise. `init()` registers **no commands at all**.
+- `src/desktop.rs`: `pub struct Keychain<R>(AppHandle<R>)` with **zero
+  methods**. The plugin is implemented only for iOS/Android
+  (`src/mobile.rs`, via `run_mobile_plugin`).
+- Consequence: on macOS, `invoke("plugin:keychain|get_item")` (and save/
+  remove) fails with *command not found*. The permission entries in
+  `src-tauri/capabilities/default.json:12-15` name commands that are never
+  registered on desktop. The registration at `src-tauri/src/lib.rs:53` is a
+  no-op shell.
+
+So real Keychain support must be written in Rust. Track C owns
+`src-tauri/src/keychain.rs` (new file) — but wiring it up requires paths the
+ownership table omits, and per ADR-005 / hard rule 3 that is an escalation,
+not a licence:
+
+1. `src-tauri/src/lib.rs` — `mod keychain;` plus entries in
+   `generate_handler![]`. Not owned by any track.
+2. `src-tauri/Cargo.toml` — a real keychain dependency. Suggest
+   `keyring = "3"` (uses security-framework on macOS, actively maintained).
+   Shelling out to `/usr/bin/security` would avoid the dependency but leaks
+   secrets via `ps` argv, so it is not recommended. `Cargo.toml` is shared
+   across all three tracks — same conflict class as `package.json`
+   (ADR-006), so it should be an orchestrator edit on `main`.
+3. The **license half** of C1 additionally requires
+   `src-tauri/src/activate.rs`: the C1 text attributes `secure_storage.json`
+   to `api.rs`, but `api.rs` only holds a duplicate *reader*
+   (`get_stored_credentials`, api.rs:35-81). The commands that **write** the
+   plaintext file — `secure_storage_save/get/remove` — live at
+   activate.rs:67-151, which no track owns.
+
+What does **not** need widening: the frontend. All localStorage persistence
+of provider secrets (`curl_selected_ai_provider` /
+`curl_selected_stt_provider`, written in `src/contexts/app.context.tsx`)
+flows through `safeLocalStorage` in `src/lib/storage/helper.ts`, which Track
+C owns outright. The frontend migration can be done entirely inside
+`src/lib/storage/**` once a working keychain command surface exists.
+
+Requested decision: (a) orchestrator adds `keyring = "3"` to
+`src-tauri/Cargo.toml` on `main`; (b) Track C granted additive-only lines in
+`src-tauri/src/lib.rs` (one `mod`, handler entries) and ownership of the
+three `secure_storage_*` functions in `activate.rs` (or orchestrator moves
+their bodies to `keychain.rs` and C takes it from there); (c) the dead
+`tauri_plugin_keychain` registration and its capability entries get removed
+by whoever ends up owning those lines. C1 is parked until this is decided.
+Track C proceeds with C2 (independent).
