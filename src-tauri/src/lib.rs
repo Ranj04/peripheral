@@ -10,11 +10,6 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_posthog::{init as posthog_init, PostHogConfig, PostHogOptions};
 use tokio::task::JoinHandle;
-// The audio fence (CLAUDE.md hard rule 1) forbids editing speaker/**, which
-// includes fixing its inherited formatting — so rustfmt must not recurse into
-// it when lib.rs is checked, or the verify gate can never pass for any change
-// that touches this file.
-#[rustfmt::skip]
 mod speaker;
 use capture::CaptureState;
 use speaker::VadConfig;

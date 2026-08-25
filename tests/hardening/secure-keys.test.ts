@@ -275,6 +275,92 @@ describe("writes and removals", () => {
   });
 });
 
+describe("failed writes are rolled back, not swallowed", () => {
+  it("rolls the cache back to the last durable value and reports the failure", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    keychain.set(SELECTED_AI_KEY, SECRET);
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    const NEW_SECRET = JSON.stringify({
+      provider: "openai",
+      variables: { API_KEY: "sk-test-new456" },
+    });
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key } = (args ?? {}) as { key: string };
+      if (cmd === "keychain_save") throw new Error("Keychain locked");
+      if (cmd === "keychain_get") return keychain.get(key) ?? null;
+      return null;
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failures: string[] = [];
+    fakeWindow.addEventListener(shim.SECURE_PERSIST_FAILED_EVENT, (e) => {
+      failures.push((e as CustomEvent<{ key: string }>).detail.key);
+    });
+    const reverts: Array<string | null> = [];
+    fakeWindow.addEventListener("storage", (e) => {
+      reverts.push((e as FakeStorageEvent).key);
+    });
+
+    const saved = shim.setSecureItem(SELECTED_AI_KEY, NEW_SECRET);
+    // Optimistic until the Keychain answers…
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+
+    // …then the failure rolls it back and both signals fire.
+    await expect(saved).resolves.toBe(false);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(failures).toEqual([SELECTED_AI_KEY]);
+    expect(reverts).toContain(SELECTED_AI_KEY);
+    errorSpy.mockRestore();
+  });
+
+  it("treats a write whose read-back does not match as failed", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    invokeMock.mockImplementation(async (cmd: unknown) => {
+      if (cmd === "keychain_save") return null; // pretends to succeed
+      if (cmd === "keychain_get") return null; // …but nothing was stored
+      return null;
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(shim.setSecureItem(SELECTED_AI_KEY, SECRET)).resolves.toBe(
+      false
+    );
+    // Rolled back to the durable state (nothing), and no marker pretends a
+    // Keychain copy exists.
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBeNull();
+    expect(fakeStorage.getItem(SELECTED_AI_KEY)).toBeNull();
+    errorSpy.mockRestore();
+  });
+
+  it("rolls back a removal the keychain rejected", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    keychain.set(SELECTED_AI_KEY, SECRET);
+    const shim = await loadShim();
+    await shim.hydrateSecureKeys();
+
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key } = (args ?? {}) as { key: string };
+      if (cmd === "keychain_remove") throw new Error("Keychain locked");
+      if (cmd === "keychain_get") return keychain.get(key) ?? null;
+      return null;
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const removed = shim.removeSecureItem(SELECTED_AI_KEY);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBeNull();
+    await expect(removed).resolves.toBe(false);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    errorSpy.mockRestore();
+  });
+});
+
 describe("window-to-window synchronisation", () => {
   it("dispatches synthetic storage events after hydration so app.context reloads", async () => {
     stubEnvironment();

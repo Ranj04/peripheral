@@ -122,6 +122,9 @@ pub fn legacy_storage_path(app: &AppHandle) -> Result<PathBuf, String> {
 /// Finding a legacy file migrates it into the Keychain; the file is deleted
 /// only after the Keychain write is read back and matches. On any migration
 /// failure the file stays put and migration is retried on the next load.
+/// A deletion that failed after a verified migration is retried on every
+/// later load: once the Keychain copy is in hand, any surviving legacy file
+/// is a stale plaintext duplicate.
 pub fn load_secure_storage(
     store: &dyn SecretStore,
     legacy_path: &Path,
@@ -129,6 +132,7 @@ pub fn load_secure_storage(
     if let Some(json) = store.get(SECURE_STORAGE_KEY)? {
         let storage = serde_json::from_str(&json)
             .map_err(|e| format!("Failed to parse storage file: {}", e))?;
+        remove_legacy_file(legacy_path);
         return Ok(LoadedStorage::Found(storage));
     }
 
@@ -336,6 +340,60 @@ mod tests {
         let loaded = load_secure_storage(&store, &file.0).unwrap();
         assert!(matches!(loaded, LoadedStorage::Found(_)));
         assert!(file.0.exists());
+    }
+
+    #[test]
+    fn keychain_hit_deletes_a_leftover_legacy_file() {
+        // The state a failed migration-time deletion leaves behind: the blob
+        // verified in the Keychain, the plaintext file still on disk.
+        let store = MemStore::default();
+        store.set(SECURE_STORAGE_KEY, LEGACY_JSON).unwrap();
+        let file = TempFile::named("leftover");
+        file.write(LEGACY_JSON);
+
+        let loaded = load_secure_storage(&store, &file.0).unwrap();
+        let LoadedStorage::Found(storage) = loaded else {
+            panic!("expected Found");
+        };
+        assert_eq!(storage.license_key.as_deref(), Some("lk-1"));
+        assert!(!file.0.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_legacy_deletion_is_retried_on_the_next_load() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "aside-keychain-test-{}-retry-delete",
+            std::process::id()
+        )));
+        let _ = fs::remove_dir_all(&dir.0);
+        fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("secure_storage.json");
+        fs::write(&path, LEGACY_JSON).unwrap();
+        // A read-only parent directory makes remove_file fail, the same
+        // shape as an immutable file or broken directory permissions.
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let store = MemStore::default();
+        let loaded = load_secure_storage(&store, &path).unwrap();
+        assert!(matches!(loaded, LoadedStorage::Found(_)));
+        assert!(store.get(SECURE_STORAGE_KEY).unwrap().is_some());
+        assert!(path.exists());
+
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
+        let loaded = load_secure_storage(&store, &path).unwrap();
+        assert!(matches!(loaded, LoadedStorage::Found(_)));
+        assert!(!path.exists());
     }
 
     #[test]

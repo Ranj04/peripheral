@@ -21,10 +21,29 @@ const SECURE_KEY_SET = new Set<string>(SECURE_STORAGE_KEYS);
 // from the Keychain first.
 const MARKER_PREFIX = "__keychain__";
 
+// Dispatched on `window` when a Keychain write or removal fails and the
+// cache is rolled back. detail carries { key } — the key name only, never
+// the value. UI code outside this module can listen for it to tell the user
+// why their change did not stick.
+export const SECURE_PERSIST_FAILED_EVENT = "secure-storage-persist-failed";
+
 // Keychain reads are async but every existing caller reads synchronously, so
 // values are cached here. Hydration fills the cache at startup and dispatches
 // synthetic `storage` events so app.context.tsx re-reads once values arrive.
+//
+// The cache is optimistic: setSecureItem/removeSecureItem update it before
+// the Keychain confirms. `durable` records what would actually survive a
+// restart — the last verified Keychain state, or a plaintext copy still in
+// localStorage — and is what a failed write rolls the cache back to.
+// `pendingWrites` holds the in-flight write per key so hydration can wait
+// for a racing write's outcome instead of assuming it succeeded.
+//
+// The one rule with no exception in this file: a plaintext value in
+// localStorage is only ever replaced by a marker after the Keychain copy has
+// been read back and matched.
 const cache = new Map<string, string | null>();
+const durable = new Map<string, string | null>();
+const pendingWrites = new Map<string, Promise<boolean>>();
 let hydrated = false;
 let hydration: Promise<void> | null = null;
 let suppressStorageEvents = false;
@@ -80,13 +99,97 @@ function notifySameWindow(key: string): void {
   suppressStorageEvents = false;
 }
 
+function notifyPersistFailed(key: string): void {
+  try {
+    window.dispatchEvent(
+      new CustomEvent(SECURE_PERSIST_FAILED_EVENT, { detail: { key } })
+    );
+  } catch {
+    // CustomEvent unavailable; the storage-event revert above still fires.
+  }
+}
+
+// Resolves once no write for `key` is in flight. Writes resolve false on
+// failure instead of rejecting, and a new write can land while awaiting the
+// previous one, hence the loop.
+async function settledWrites(key: string): Promise<void> {
+  let pending = pendingWrites.get(key);
+  while (pending) {
+    await pending;
+    const next = pendingWrites.get(key);
+    pending = next === pending ? undefined : next;
+  }
+}
+
+// Persist `value` (null = removal) to the Keychain and verify it by reading
+// it back. Only the newest write for a key acts on its outcome: success
+// records the new durable state and replaces any plaintext copy with a
+// marker; failure rolls the optimistic cache entry back to the last durable
+// state and notifies the window, so the UI re-reads and visibly reverts
+// instead of showing a value that was never saved.
+function persist(key: string, value: string | null): Promise<boolean> {
+  const write: Promise<boolean> = Promise.resolve().then(async () => {
+    try {
+      if (value === null) {
+        await invoke("keychain_remove", { key });
+      } else {
+        await invoke("keychain_save", { key, value });
+      }
+      const readBack = await invoke<string | null>("keychain_get", { key });
+      if (readBack !== value) {
+        throw new Error("Keychain read-back does not match the write");
+      }
+      if (pendingWrites.get(key) === write) {
+        durable.set(key, value);
+        // Marker bump, not the value: replaces any plaintext copy (safe now
+        // that the Keychain copy is verified) and signals other windows.
+        if (value === null) {
+          rawRemove(key);
+        } else {
+          rawSet(key, marker());
+        }
+      }
+      return true;
+    } catch (error) {
+      // `error` is a keychain.rs message or our own line above — no secrets.
+      console.error(`Failed to persist ${key} to the Keychain:`, error);
+      if (pendingWrites.get(key) === write) {
+        if (durable.has(key)) {
+          cache.set(key, durable.get(key) ?? null);
+        } else {
+          // Hydration has not established this key yet: withdraw the entry
+          // so hydrateKey treats the failed write as never having happened.
+          cache.delete(key);
+        }
+        notifyPersistFailed(key);
+        notifySameWindow(key);
+      }
+      return false;
+    } finally {
+      if (pendingWrites.get(key) === write) {
+        pendingWrites.delete(key);
+      }
+    }
+  });
+  pendingWrites.set(key, write);
+  return write;
+}
+
 async function hydrateKey(key: string): Promise<void> {
-  // A value written through setSecureItem while hydration was still running
-  // is newer than anything in the Keychain — don't clobber it. Any plaintext
-  // copy is obsolete either way.
+  // A write racing ahead of hydration settles first; its verified outcome —
+  // not the mere existence of a cache entry — decides what happens to any
+  // plaintext copy (a failed write withdraws or rolls back its entry).
+  await settledWrites(key);
+
   if (cache.has(key)) {
-    if (!isMarker(rawGet(key))) {
-      rawSet(key, marker());
+    const local = rawGet(key);
+    if (local !== null && !isMarker(local)) {
+      // Belt and braces: a plaintext copy is only replaced once the
+      // Keychain verifiably holds the cached value.
+      const readBack = await invoke<string | null>("keychain_get", { key });
+      if (readBack === cache.get(key)) {
+        rawSet(key, marker());
+      }
     }
     return;
   }
@@ -97,14 +200,17 @@ async function hydrateKey(key: string): Promise<void> {
     // copy is replaced only once the Keychain write is read back and matches.
     await invoke("keychain_save", { key, value: local });
     const readBack = await invoke<string | null>("keychain_get", { key });
-    cache.set(key, local);
+    if (!durable.has(key)) durable.set(key, local);
+    if (!cache.has(key)) cache.set(key, local);
     if (readBack === local) {
       rawSet(key, marker());
     }
     return;
   }
 
-  cache.set(key, await invoke<string | null>("keychain_get", { key }));
+  const stored = await invoke<string | null>("keychain_get", { key });
+  if (!durable.has(key)) durable.set(key, stored);
+  if (!cache.has(key)) cache.set(key, stored);
 }
 
 export function hydrateSecureKeys(): Promise<void> {
@@ -122,9 +228,12 @@ export function hydrateSecureKeys(): Promise<void> {
       } catch (error) {
         // Fall back to whatever localStorage still holds, so a failing
         // Keychain never locks a user out of keys they already had.
+        const local = rawGet(key);
         if (!cache.has(key)) {
-          const local = rawGet(key);
           cache.set(key, isMarker(local) ? null : local);
+        }
+        if (!durable.has(key)) {
+          durable.set(key, isMarker(local) ? null : local);
         }
         console.error(`Secure storage hydration failed for ${key}:`, error);
       }
@@ -147,37 +256,26 @@ export function getSecureItem(key: string): string | null {
   return isMarker(local) ? null : local;
 }
 
-export function setSecureItem(key: string, value: string): void {
+// Resolves true once the value is verified in the Keychain, false if
+// persistence failed (the cache has then been rolled back and a
+// SECURE_PERSIST_FAILED_EVENT dispatched). Existing callers that ignore the
+// result still get the rollback and the events.
+export function setSecureItem(key: string, value: string): Promise<boolean> {
   if (!isTauri()) {
     rawSet(key, value);
-    return;
+    return Promise.resolve(true);
   }
   cache.set(key, value);
-  void invoke("keychain_save", { key, value })
-    .then(() => {
-      // Marker bump, not the value: signals other windows without putting
-      // the secret back in localStorage.
-      rawSet(key, marker());
-    })
-    .catch((error) => {
-      console.error(`Failed to save ${key} to the Keychain:`, error);
-    });
+  return persist(key, value);
 }
 
-export function removeSecureItem(key: string): void {
+export function removeSecureItem(key: string): Promise<boolean> {
   if (!isTauri()) {
     rawRemove(key);
-    return;
+    return Promise.resolve(true);
   }
   cache.set(key, null);
-  void invoke("keychain_remove", { key })
-    .then(() => {
-      // Marker removal is itself a change event for other windows.
-      rawRemove(key);
-    })
-    .catch((error) => {
-      console.error(`Failed to remove ${key} from the Keychain:`, error);
-    });
+  return persist(key, null);
 }
 
 // Another window changed a secure key: refresh from the Keychain, then
@@ -187,14 +285,17 @@ if (typeof window !== "undefined" && isTauri()) {
   window.addEventListener("storage", (e: StorageEvent) => {
     if (suppressStorageEvents || !e.key || !SECURE_KEY_SET.has(e.key)) return;
     const key = e.key;
-    void invoke<string | null>("keychain_get", { key })
-      .then((value) => {
-        cache.set(key, value);
-        notifySameWindow(key);
-      })
-      .catch((error) => {
-        console.error(`Secure storage refresh failed for ${key}:`, error);
-      });
+    void (async () => {
+      // An in-flight local write settles first, so the refresh reads the
+      // Keychain's final word rather than a value about to change.
+      await settledWrites(key);
+      const value = await invoke<string | null>("keychain_get", { key });
+      cache.set(key, value);
+      durable.set(key, value);
+      notifySameWindow(key);
+    })().catch((error) => {
+      console.error(`Secure storage refresh failed for ${key}:`, error);
+    });
   });
 }
 

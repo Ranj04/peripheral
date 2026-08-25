@@ -810,3 +810,34 @@ fix `fmt_changed` itself (rustfmt has no stable `--skip-children`, so the
 attribute is arguably the *only* stable-toolchain fix), the attribute can be
 dropped at the same time. Flagged because an attribute on an existing line's
 item stretches "a `mod` line plus `generate_handler![]` entries" (ADR-010).
+
+**OBS-007 — C1 round 2: persistence failures now roll back and emit an
+event, but a user-facing error message needs one listener in
+`app.context.tsx`, which Track C does not own.** *2026-08-24, Track C builder
+(Claude).* Responding to C1-003, `setSecureItem`/`removeSecureItem` now
+verify every Keychain write by read-back, roll the cache back to the last
+durable value on failure, and re-dispatch a synthetic `storage` event so the
+UI re-reads and visibly reverts — the store no longer claims a save happened
+when it did not. Two pieces of proper surfacing sit outside C's ownership:
+
+1. **The interface, ready to wire:** the shim dispatches
+   `window` CustomEvent `secure-storage-persist-failed` (exported as
+   `SECURE_PERSIST_FAILED_EVENT` from `@/lib/storage`), `detail: { key }` —
+   key name only, never the value. `setSecureItem`/`removeSecureItem` also
+   now return `Promise<boolean>` (true = verified in Keychain) for any
+   caller that wants to await the outcome. A single listener in
+   `app.context.tsx` (or a settings component) showing "couldn't save to the
+   Keychain — your change was not kept" would complete the fix.
+2. **The one case the revert cannot reach:** `loadData()` guards every
+   provider read with `if (savedSelectedAi) …`, so when the rollback target
+   is *empty* (user adding their first key while the Keychain is locked),
+   the synthetic event cannot push React state back to "no provider" — the
+   UI keeps the unsaved key until restart. Storage stays honest (nothing
+   false is persisted, nothing is lost); only the in-session React state is
+   optimistic. Fixing that is the same one listener as (1).
+
+This corrects OBS-002's "zero frontend edits needed": that was the
+optimistic reading. Zero edits were needed to *adopt* the shim; correct
+*surfacing* of persistence failure needs the one listener above. Requesting
+the orchestrator either widen Track C's table to cover it or schedule it as
+a follow-up alongside OBS-005.
