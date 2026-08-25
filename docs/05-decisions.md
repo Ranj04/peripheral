@@ -552,6 +552,43 @@ behaviour is unchanged.
 
 ---
 
+## ADR-016 — `verify.sh`'s fmt step must not recurse into the fenced audio core
+
+**Date:** 2026-08-24 · **Status:** Accepted · Ratifies OBS-006
+
+**Context.** The Track C builder reported that `verify.sh`'s scoped fmt step
+could never pass for a branch touching `src-tauri/src/lib.rs`, because rustfmt
+follows `mod` declarations — so checking `lib.rs` recurses into
+`src-tauri/src/speaker/**`, whose inherited formatting **no one is permitted to
+fix** (hard rule 1). Verified by removing its workaround and re-running: rustfmt
+emitted diffs in `speaker/linux.rs`.
+
+This is a scaffolding bug, not a track bug, and it was going to bite every
+track: ADR-010 had just opened `lib.rs` additively to **both** A and C, so both
+were on course to hit an unpassable gate.
+
+Worse, it is the exact failure ADR-004 was written to prevent — a gate that
+cannot go green for structural reasons is a gate people learn to ignore.
+
+**Decision.** `fmt_changed` now passes `--config skip_children=true`, so rustfmt
+checks only the named files. Confirmed both halves: it no longer reports the
+fenced directory, **and** it still fails (exit 1) on a real misformat in the
+target file. A fix that silently disabled the check would have been worse than
+the bug.
+
+The builder's interim workaround — `#[rustfmt::skip]` on `mod speaker;` in
+`lib.rs` — was a reasonable thing to reach for from inside a track, and it is
+now unnecessary. It should be removed: it puts a hack in a shared file to
+compensate for a scaffolding defect, and the next person to read it would have
+no idea why it is there.
+
+**Consequences.** The audio fence is unaffected — it is a separate check and
+still fails closed. `skip_children` is an unstable rustfmt option; if a future
+toolchain drops it, the fmt step will start reporting the fenced directory
+again, which is loud rather than silent.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
