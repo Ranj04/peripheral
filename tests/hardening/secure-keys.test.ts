@@ -187,6 +187,121 @@ describe("migration of existing plaintext keys", () => {
     // Deliberately no await of hydrateSecureKeys here.
     expect(shim.safeLocalStorage.getItem(AI_PROVIDERS_KEY)).toBe(SECRET);
   });
+
+  it("re-asserts a cross-window refresh the migration's late save landed on top of", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(SELECTED_AI_KEY, SECRET);
+    const NEW_SECRET = JSON.stringify({
+      provider: "openai",
+      variables: { API_KEY: "sk-test-new456" },
+    });
+
+    // Hold the migration's save open. While it is in flight, another window
+    // saves a newer value and bumps the marker; our refresh applies it. The
+    // migration's save then lands last, putting the old plaintext back in
+    // the keychain — the commit link must discard the stale migration and
+    // re-assert the refreshed value.
+    let releaseMigration!: () => void;
+    const migrationGate = new Promise<void>((resolve) => {
+      releaseMigration = resolve;
+    });
+    let migrationStarted!: () => void;
+    const sawMigration = new Promise<void>((resolve) => {
+      migrationStarted = resolve;
+    });
+    let saves = 0;
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key, value } = (args ?? {}) as { key: string; value?: string };
+      if (cmd === "keychain_save") {
+        saves += 1;
+        if (saves === 1) {
+          migrationStarted();
+          await migrationGate;
+        }
+        keychain.set(key, value as string);
+        return null;
+      }
+      if (cmd === "keychain_get") return keychain.get(key) ?? null;
+      throw new Error(`unexpected command: ${String(cmd)}`);
+    });
+
+    const shim = await loadShim();
+    await sawMigration;
+
+    keychain.set(SELECTED_AI_KEY, NEW_SECRET);
+    fakeWindow.dispatchEvent(
+      new FakeStorageEvent("storage", {
+        key: SELECTED_AI_KEY,
+        newValue: `${MARKER_PREFIX}:other`,
+      })
+    );
+    await flushMicrotasks();
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+
+    releaseMigration();
+    await shim.hydrateSecureKeys();
+
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+    const residue = fakeStorage.getItem(SELECTED_AI_KEY);
+    expect(residue!.startsWith(MARKER_PREFIX)).toBe(true);
+  });
+
+  it("completes the migration through the chain when the superseding write failed", async () => {
+    stubEnvironment();
+    await wireKeychainMock();
+    fakeStorage.setItem(SELECTED_AI_KEY, SECRET);
+    const NEW_SECRET = JSON.stringify({
+      provider: "openai",
+      variables: { API_KEY: "sk-test-new456" },
+    });
+
+    // A write races the in-flight migration save and fails. The failed write
+    // withdrew its claim, so the plaintext is still the rightful value — the
+    // deferred migration must re-persist it via the chain, not lose it.
+    let releaseMigration!: () => void;
+    const migrationGate = new Promise<void>((resolve) => {
+      releaseMigration = resolve;
+    });
+    let migrationStarted!: () => void;
+    const sawMigration = new Promise<void>((resolve) => {
+      migrationStarted = resolve;
+    });
+    let saves = 0;
+    invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
+      const { key, value } = (args ?? {}) as { key: string; value?: string };
+      if (cmd === "keychain_save") {
+        saves += 1;
+        if (saves === 1) {
+          migrationStarted();
+          await migrationGate;
+        }
+        if (value === NEW_SECRET) throw new Error("Keychain locked");
+        keychain.set(key, value as string);
+        return null;
+      }
+      if (cmd === "keychain_get") return keychain.get(key) ?? null;
+      throw new Error(`unexpected command: ${String(cmd)}`);
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const shim = await loadShim();
+    await sawMigration;
+
+    await expect(shim.setSecureItem(SELECTED_AI_KEY, NEW_SECRET)).resolves.toBe(
+      false
+    );
+
+    releaseMigration();
+    await shim.hydrateSecureKeys();
+
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(SECRET);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(SECRET);
+    const residue = fakeStorage.getItem(SELECTED_AI_KEY);
+    expect(residue!.startsWith(MARKER_PREFIX)).toBe(true);
+    errorSpy.mockRestore();
+  });
 });
 
 describe("a previously migrated user", () => {
@@ -518,14 +633,17 @@ describe("window-to-window synchronisation", () => {
     const shim = await loadShim();
     await shim.hydrateSecureKeys();
 
-    // Hold the refresh's keychain_get open while a local write completes:
+    // Hold the refresh's keychain_get open while a local write is submitted:
     // the value it eventually returns predates the write and must not
-    // overwrite the write's cache and durable state.
+    // overwrite the write's cache and durable state. The write queues behind
+    // the refresh link (one ordering model), lands after it, and the refresh
+    // retries with a fresh read instead of applying the stale one.
     let releaseStaleGet!: (value: string | null) => void;
     const staleGet = new Promise<string | null>((resolve) => {
       releaseStaleGet = resolve;
     });
     let gets = 0;
+    let saves = 0;
     invokeMock.mockImplementation(async (cmd: unknown, args?: unknown) => {
       const { key, value } = (args ?? {}) as { key: string; value?: string };
       if (cmd === "keychain_get") {
@@ -533,6 +651,7 @@ describe("window-to-window synchronisation", () => {
         return gets === 1 ? staleGet : keychain.get(key) ?? null;
       }
       if (cmd === "keychain_save") {
+        saves += 1;
         keychain.set(key, value as string);
         return null;
       }
@@ -552,14 +671,21 @@ describe("window-to-window synchronisation", () => {
       provider: "openai",
       variables: { API_KEY: "sk-test-new456" },
     });
-    await expect(shim.setSecureItem(SELECTED_AI_KEY, NEW_SECRET)).resolves.toBe(
-      true
-    );
+    const saved = shim.setSecureItem(SELECTED_AI_KEY, NEW_SECRET);
+    await flushMicrotasks();
+    // The write is on the chain behind the still-reading refresh: its save
+    // must not have been issued yet, but the cache already serves it.
+    expect(saves).toBe(0);
+    expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(NEW_SECRET);
 
     releaseStaleGet(SECRET);
+    await expect(saved).resolves.toBe(true);
     await flushMicrotasks();
 
+    // The stale read was discarded, the write landed, and the refresh's
+    // retry re-read the keychain's final word.
     expect(shim.safeLocalStorage.getItem(SELECTED_AI_KEY)).toBe(NEW_SECRET);
+    expect(keychain.get(SELECTED_AI_KEY)).toBe(NEW_SECRET);
   });
 });
 

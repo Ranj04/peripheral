@@ -859,3 +859,34 @@ listener", and adding a dependency is orchestrator-owned territory
 message "couldn't save to the Keychain — your change was not kept" to
 `SECURE_PERSIST_FAILED_EVENT` is a one-listener task with the interface
 already exported.
+
+**OBS-009 — C1 round 4 (C2-004): secure-key ordering is now a property of
+the module, not a discipline per call site.** *2026-08-24, Track C builder
+(Claude).* Responding to C2-004 and Ranjiv's Option A ruling, the seam-by-seam
+serialisation in `secure-keys.ts` was replaced with a single ordering model.
+**The invariant:** for each secure key, durable state — the `durable` map, the
+localStorage marker, and the Keychain's final word — is only ever decided by a
+link on that key's one serial chain (writes, removals, cross-window refreshes,
+and each hydration step alike), so invocation order alone determines what
+survives a restart, and a new write path built on the module's primitives
+(`persist`/`runLink`) is serialised by construction rather than by anyone
+remembering to.
+
+One deliberate exception, contained in `migratePlaintext`: the first-launch
+migration's `keychain_save` runs off-chain, because the reviewer's C2-004 test
+(correctly) requires that a user saving a credential during a slow migration
+neither waits behind it nor is overwritten by it. That save is therefore an
+*attempt*, never an authority: a chained commit link ratifies it only if the
+chain did not advance while it was in flight, and otherwise discards it and
+re-asserts the chain's own state with an ordinary chained, read-back-verified
+write. The same mechanism closes a latent race the round-3 code still had: a
+cross-window refresh applied mid-migration used to be silently clobbered by
+the migration's late save; now the commit link detects the advanced chain and
+re-persists the refreshed value (covered by a new test in
+`tests/hardening/secure-keys.test.ts`).
+
+One observable timing change: a write submitted while a cross-window
+refresh's `keychain_get` is in flight now resolves after that read settles
+(one bounded OS call) instead of overlapping it; the round-3 builder test
+encoding the old epoch-loop timing was amended to assert the same guarantee —
+a stale read never overwrites a newer write — under chain ordering.

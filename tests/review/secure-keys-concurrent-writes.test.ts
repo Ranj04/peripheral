@@ -69,23 +69,19 @@ it("persists the last of two overlapping writes to the same key", async () => {
   let releaseFirst!: () => void;
   let releaseLast!: () => void;
   const firstSave = new Promise<void>((resolve) => {
-    releaseFirst = () => {
-      keychainValue = FIRST;
-      resolve();
-    };
+    releaseFirst = resolve;
   });
   const lastSave = new Promise<void>((resolve) => {
-    releaseLast = () => {
-      keychainValue = LAST;
-      resolve();
-    };
+    releaseLast = resolve;
   });
   let saveCount = 0;
   invokeMock.mockImplementation(
     async (command: unknown, args?: { value?: string }) => {
       if (command === "keychain_save") {
         saveCount += 1;
-        return saveCount === 1 ? firstSave : lastSave;
+        await (saveCount === 1 ? firstSave : lastSave);
+        keychainValue = args?.value ?? null;
+        return null;
       }
       if (command === "keychain_get") return keychainValue;
       throw new Error(`unexpected command: ${String(command)} ${args?.value}`);
@@ -96,13 +92,18 @@ it("persists the last of two overlapping writes to the same key", async () => {
   const lastResult = shim.setSecureItem(KEY, LAST);
   await Promise.resolve();
 
-  // Let the newer save finish and verify first, then let the older request
-  // land late. The call order, not completion order, must decide durability.
+  // Pre-release save #2, then release save #1. An overlapping implementation
+  // lands LAST and then incorrectly overwrites it with FIRST. A serialised
+  // implementation invokes save #2 only after save #1 settles; its already
+  // released gate then lands LAST, preserving invocation order.
   releaseLast();
-  await expect(lastResult).resolves.toBe(true);
+  await Promise.resolve();
   releaseFirst();
 
-  await expect(firstResult).resolves.toBe(true);
+  await expect(Promise.all([firstResult, lastResult])).resolves.toEqual([
+    true,
+    true,
+  ]);
   expect(keychainValue).toBe(LAST);
   expect(shim.getSecureItem(KEY)).toBe(LAST);
 });
