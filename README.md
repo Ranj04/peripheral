@@ -30,21 +30,55 @@ See `docs/01-assessment.md` for why Pluely was chosen over five alternatives.
 | **In-call research lookup** | **Track B — build** |
 | **Hardening** (keychain, cost, streaming STT) | **Track C — build** |
 
-## Quickstart
+## Run it on your Mac
+
+You have the whole source tree, so you build and sign it locally — there is no
+signed binary to download and none is needed. Nothing here contacts a Peripheral
+server, because there isn't one.
 
 ```bash
-./scripts/bootstrap.sh     # pulls in the upstream fork, installs deps
-bun run tauri dev          # then verify far-end audio on a real call
+bun install
+bun run tauri dev            # develop, with hot reload
+bun run tauri build          # produces Peripheral.app and a .dmg
 ```
 
-**Do not start Track A/B/C until far-end audio is verified working on your Mac.**
-If the CoreAudio tap fails, nothing else matters. See `prompts/00-bootstrap.md`.
+`tauri build` writes to `src-tauri/target/release/bundle/` (or to
+`$CARGO_TARGET_DIR` if you set one — see ADR-019).
 
-## Requirements
+**What you need**
 
-- macOS **14.4+** (the CoreAudio process-tap path requires it)
-- Rust stable, Bun, Xcode Command Line Tools
-- Claude Code v2.1.170+ (for Fable 5 access), Codex CLI
+- macOS **14.4 or newer**. Not negotiable: system-audio capture uses the
+  CoreAudio process tap, which does not exist below 14.4.
+- Rust (stable), [Bun](https://bun.sh), and Xcode Command Line Tools
+  (`xcode-select --install`)
+- An API key for whichever LLM provider you want. Peripheral is BYOK and ships
+  with no keys. Add yours in **App Settings → AI providers**; they are stored in
+  the macOS Keychain, not in plaintext.
+
+**First launch.** macOS will ask for **Microphone** and **Screen Recording**
+permission. Screen Recording is what the far-end audio tap needs — deny it and
+you will only ever hear yourself. The build is ad-hoc signed (your own machine
+built it), so the first launch may need right-click → Open.
+
+**The first thing to check.** Join a real call with another person and confirm
+their words appear in the transcript. If only your own voice shows up, the tap
+is not working and nothing else about this app matters. Diagnose in this order:
+macOS ≥ 14.4, Screen Recording actually granted in System Settings → Privacy &
+Security, and no other app holding an exclusive audio tap.
+
+**Disk.** A full Rust build directory runs to several GB and is never pruned
+automatically — deleting `src-tauri/target/` is always safe and costs one
+rebuild.
+
+## Working on the fork itself
+
+```bash
+./scripts/bootstrap.sh     # only for setting the fork up from upstream
+./scripts/verify.sh        # the gate: typecheck, tests, clippy, audio fence
+```
+
+Contributing to the build process additionally needs Claude Code v2.1.170+ (for
+Fable 5) and the Codex CLI — see **How this project is built** below.
 
 ## How this project is built
 
