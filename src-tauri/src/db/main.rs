@@ -17,8 +17,8 @@ pub fn migrations() -> Vec<Migration> {
             sql: include_str!("migrations/chat-history.sql"),
             kind: MigrationKind::Up,
         },
-        // Migration 3: FTS5 index over message content, with backfill and
-        // sync triggers (Track A archive search)
+        // Migration 3: FTS5 indexes over message content and conversation
+        // titles, with backfill and sync triggers (Track A archive search)
         Migration {
             version: 3,
             description: "create_messages_fts_index",

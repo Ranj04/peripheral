@@ -1,8 +1,13 @@
-import { Badge, Input, Card, Empty } from "@/components";
+import { Badge, Button, Input, Card, Empty } from "@/components";
 import { useTranscriptSearch, parseSnippet } from "@/features/archive";
 import { useHistory } from "@/hooks";
 import { PageLayout } from "@/layouts";
-import { MessageCircleIcon, Search, SearchXIcon } from "lucide-react";
+import {
+  AlertTriangleIcon,
+  MessageCircleIcon,
+  Search,
+  SearchXIcon,
+} from "lucide-react";
 import moment from "moment";
 import { useNavigate } from "react-router-dom";
 
@@ -73,7 +78,18 @@ const Dashboard = () => {
               />
             </div>
             {search.isActive ? (
-              search.results.length === 0 ? (
+              search.error !== null ? (
+                <div className="flex flex-col items-center gap-2">
+                  <Empty
+                    icon={AlertTriangleIcon}
+                    title="Search failed"
+                    description={search.error}
+                  />
+                  <Button variant="outline" size="sm" onClick={search.retry}>
+                    Try again
+                  </Button>
+                </div>
+              ) : search.results.length === 0 ? (
                 <Empty
                   isLoading={search.isSearching}
                   icon={SearchXIcon}
@@ -84,13 +100,15 @@ const Dashboard = () => {
                 <div className="grid grid-cols-1 gap-3">
                   {search.results.map((result) => (
                     <Card
-                      key={result.messageId}
+                      key={result.messageId ?? `title-${result.conversationId}`}
                       className="shadow-none select-none p-4 gap-1 group relative transition-all !bg-black/5 dark:!bg-white/5 hover:!border-primary/50 cursor-pointer"
                       onClick={() =>
                         navigate(
-                          `/chats/view/${
-                            result.conversationId
-                          }?message=${encodeURIComponent(result.messageId)}`
+                          result.messageId === null
+                            ? `/chats/view/${result.conversationId}`
+                            : `/chats/view/${
+                                result.conversationId
+                              }?message=${encodeURIComponent(result.messageId)}`
                         )
                       }
                     >
@@ -100,7 +118,7 @@ const Dashboard = () => {
                         </p>
                         <div className="flex items-center gap-1">
                           <Badge variant="outline" className="text-xs">
-                            {result.role}
+                            {result.role ?? "title"}
                           </Badge>
                           <Badge variant="outline" className="text-xs">
                             {moment(result.timestamp).format("MMM D, hh:mm A")}

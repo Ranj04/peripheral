@@ -7,22 +7,23 @@ import {
 } from "./query";
 
 /**
- * Row shape returned by SEARCH_SQL (snake_case column aliases).
+ * Row shape returned by SEARCH_SQL (snake_case column aliases). message_id
+ * and role are null for a conversation-title hit.
  */
 interface SearchRow {
-  message_id: string;
+  message_id: string | null;
   conversation_id: string;
   conversation_title: string;
-  role: "user" | "assistant" | "system";
+  role: "user" | "assistant" | "system" | null;
   timestamp: number;
   snippet: string;
   rank: number;
 }
 
 /**
- * Full-text search over all transcript messages, ranked by BM25 relevance.
- * Returns [] for input with nothing searchable in it (empty, whitespace,
- * punctuation-only) without touching the database.
+ * Full-text search over all transcript messages and conversation titles,
+ * ranked by BM25 relevance. Returns [] for input with nothing searchable in
+ * it (empty, whitespace, punctuation-only) without touching the database.
  */
 export async function searchTranscripts(
   input: string,

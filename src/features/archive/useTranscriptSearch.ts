@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { TranscriptSearchResult, buildMatchQuery } from "./query";
 import { searchTranscripts } from "./search";
+import { SettledSearch, deriveSearchView } from "./searchState";
 
 const SEARCH_DEBOUNCE_MS = 200;
 
@@ -12,41 +13,47 @@ export interface UseTranscriptSearchReturn {
   isActive: boolean;
   results: TranscriptSearchResult[];
   isSearching: boolean;
+  /** Non-null when the search for the current query failed (as opposed to
+   * succeeding with no matches). The UI should surface it, not "No matches". */
+  error: string | null;
+  /** Re-run the current query's search immediately, e.g. after a failure. */
+  retry: () => void;
 }
 
 /**
- * Debounced full-text search over transcripts. Results are ranked by BM25
- * relevance (see src/features/archive/query.ts).
+ * Debounced full-text search over transcripts (titles and message bodies),
+ * ranked by BM25 relevance (see src/features/archive/query.ts).
+ *
+ * Two staleness guards (see searchState.ts): the effect cleanup cancels the
+ * previous query's in-flight response, and deriveSearchView refuses to show a
+ * settled outcome for any input other than the one that produced it. A slow
+ * "alpha" response can therefore neither overwrite nor outlive "beta".
  */
 export function useTranscriptSearch(): UseTranscriptSearchReturn {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<TranscriptSearchResult[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [settled, setSettled] = useState<SettledSearch | null>(null);
 
   useEffect(() => {
     if (buildMatchQuery(query) === null) {
-      setResults([]);
-      setIsSearching(false);
       return;
     }
 
     let cancelled = false;
-    setIsSearching(true);
     const handle = setTimeout(async () => {
+      let outcome: SettledSearch;
       try {
-        const found = await searchTranscripts(query);
-        if (!cancelled) {
-          setResults(found);
-        }
+        outcome = { query, results: await searchTranscripts(query), error: null };
       } catch (error) {
         console.error("Transcript search failed:", error);
-        if (!cancelled) {
-          setResults([]);
-        }
-      } finally {
-        if (!cancelled) {
-          setIsSearching(false);
-        }
+        outcome = {
+          query,
+          results: [],
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+      if (!cancelled) {
+        setSettled(outcome);
       }
     }, SEARCH_DEBOUNCE_MS);
 
@@ -54,13 +61,16 @@ export function useTranscriptSearch(): UseTranscriptSearchReturn {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [query]);
+  }, [query, attempt]);
 
   return {
     query,
     setQuery,
     isActive: query.trim().length > 0,
-    results,
-    isSearching,
+    ...deriveSearchView(query, settled),
+    retry: () => {
+      setSettled(null);
+      setAttempt((n) => n + 1);
+    },
   };
 }
