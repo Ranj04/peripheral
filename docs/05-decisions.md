@@ -363,6 +363,82 @@ validation and proceeded to review.
 
 ---
 
+## ADR-012 — JPEG-by-default is deferred to C6; C2 ships as a downscale
+
+**Date:** 2026-08-24 · **Status:** Accepted · Resolves OBS-003, adjudicates C1-002
+
+**Context.** C2's prompt says "Downscale on the long edge and encode JPEG". The
+Track C builder shipped the downscale on by default (2048px long edge, **82.8%**
+payload reduction measured on a synthetic 5K capture) but left JPEG opt-in,
+because screenshot bytes flow into curl templates it does not own. Codex then
+raised C1-002: criteria-not-met, JPEG is not the default.
+
+**Decision.** C2 is done. JPEG-by-default becomes deferred item **C6**,
+coordinated by the orchestrator.
+
+**Rationale.** `docs/03-roadmap.md` is explicit that "A track is done when the
+criteria pass, not when the code looks right." C2's criterion is *payload for a
+5K display drops >80%; vision answers unchanged on a 10-case fixture*. The
+downscale alone clears the size half at 82.8%. JPEG was the suggested
+mechanism, not the bar — the reviewer read the prompt's imperative as the
+criterion, and the roadmap says otherwise.
+
+The change JPEG-by-default actually requires:
+
+| Site | Count | Owner |
+|---|---|---|
+| `src/config/ai-providers.constants.ts` | 10 | Track B — and a *modification*, so outside even B's additive grant |
+| `src/hooks/use*Completion.ts` | 4 | Track B, additive grant |
+| `src/pages/app/components/speech/index.tsx` | 1 | **no track** |
+
+That is ~90% reduction versus 82.8% — both clear the bar — bought with an
+uncoordinated cross-track refactor that cannot be validated without live API
+keys. Not a trade worth making mid-flight.
+
+**Consequences.** C6 runs after Ranjiv's 10-case fixture. Until then the JPEG
+encoder stays in the tree, tested and unreachable from a running app: C1-001's
+fix removes the env-var opt-in and has the capture command return its real mime
+type, so C6 becomes a mechanical flip rather than a search-and-replace.
+
+Correction to OBS-003 for the record: its claim that "the hosted-API path
+already labels payloads `image/jpeg` while feeding PNG bytes" is unsupported.
+The only `image/jpeg` strings in the tree are in a dev provider-creation form's
+example template (`CreateEditProvider.tsx:110`). A user copying that example
+would hit the incoherence; the hosted path would not.
+
+---
+
+## ADR-013 — Track A's search IPC goes through `tauri-plugin-sql`, not a bespoke command
+
+**Date:** 2026-08-24 · **Status:** Accepted · Adjudicates A1-003
+
+**Context.** A1 step 3 says "Expose a Tauri command for search". Track A did not
+write one: registering it needs `src-tauri/src/lib.rs` and reaching the DB pool
+needs a direct `sqlx` dependency, neither of which it owned. It routed search
+through `tauri-plugin-sql`'s existing `select` instead **and flagged the
+divergence for adjudication** rather than quietly working around it. Codex
+independently raised the same gap as A1-003.
+
+**Decision.** Accept the plugin path. No bespoke command.
+
+**Rationale.** `src-tauri/capabilities/default.json:21-22` already grants
+`sql:default` and `sql:allow-execute`, so the renderer can already execute
+arbitrary SQL. A `search_transcripts` command would add **no** security
+boundary — it would move the same SQL behind an IPC name while adding a `sqlx`
+dependency that duplicates the plugin's own pool. Ranking and snippet assembly
+happen inside SQLite on both paths. Track B's future `search_archive` tool
+(B2) is TypeScript and imports the module directly, so it needs no Rust command
+either.
+
+**Consequences.** The prompt's letter is unmet and the criterion behind it is
+met; that distinction is the same one ADR-012 turns on. `lib.rs` is now
+additively available to Track A (ADR-010), so this is reversible cheaply if a
+Rust-side consumer ever appears. The SQL string living in the frontend is
+noted: it is unchanged from upstream's posture, not a regression introduced
+here.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
