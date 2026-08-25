@@ -4,7 +4,6 @@ import { useGlobalShortcuts } from "@/hooks";
 import { MAX_FILES } from "@/config";
 import { useApp } from "@/contexts";
 import {
-  fetchAIResponse,
   saveConversation,
   getConversationById,
   generateConversationTitle,
@@ -17,6 +16,8 @@ import {
 } from "@/lib";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { RESEARCH_TOOLS } from "@/features/research";
+import { fetchAIResponseWithTools } from "@/lib/tools";
 
 // Types for completion
 interface AttachedFile {
@@ -210,7 +211,7 @@ export const useCompletion = () => {
 
         try {
           // Use the fetchAIResponse function with signal
-          for await (const chunk of fetchAIResponse({
+          for await (const chunk of fetchAIResponseWithTools({
             provider: usePluelyAPI ? undefined : provider,
             selectedProvider: selectedAIProvider,
             systemPrompt: systemPrompt || undefined,
@@ -218,6 +219,7 @@ export const useCompletion = () => {
             userMessage: input,
             imagesBase64,
             signal,
+            tools: RESEARCH_TOOLS,
           })) {
             // Only update if this is still the current request
             if (currentRequestIdRef.current !== requestId) {
@@ -613,7 +615,7 @@ export const useCompletion = () => {
             }));
 
             // Use the fetchAIResponse function with image and signal
-            for await (const chunk of fetchAIResponse({
+            for await (const chunk of fetchAIResponseWithTools({
               provider: usePluelyAPI ? undefined : provider,
               selectedProvider: selectedAIProvider,
               systemPrompt: systemPrompt || undefined,
@@ -621,6 +623,7 @@ export const useCompletion = () => {
               userMessage: prompt,
               imagesBase64: [base64],
               signal,
+              tools: RESEARCH_TOOLS,
             })) {
               // Only update if this is still the current request
               if (currentRequestIdRef.current !== requestId || signal.aborted) {

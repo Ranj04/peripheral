@@ -2,7 +2,6 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { useApp } from "@/contexts";
 import { MAX_FILES } from "@/config";
 import {
-  fetchAIResponse,
   saveConversation,
   getConversationById,
   generateConversationTitle,
@@ -14,6 +13,8 @@ import {
 } from "@/lib";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { RESEARCH_TOOLS } from "@/features/research";
+import { fetchAIResponseWithTools } from "@/lib/tools";
 
 // Types for completion
 interface AttachedFile {
@@ -226,7 +227,7 @@ export const useChatCompletion = (
 
         try {
           // Use the fetchAIResponse function with signal
-          for await (const chunk of fetchAIResponse({
+          for await (const chunk of fetchAIResponseWithTools({
             provider: usePluelyAPI ? undefined : provider,
             selectedProvider: selectedAIProvider,
             systemPrompt: systemPrompt || undefined,
@@ -234,6 +235,7 @@ export const useChatCompletion = (
             userMessage: input,
             imagesBase64,
             signal,
+            tools: RESEARCH_TOOLS,
           })) {
             // Only update if this is still the current request
             if (currentRequestIdRef.current !== requestId) {
