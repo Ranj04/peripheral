@@ -26,9 +26,9 @@ find a gap, that is an escalation, not a licence to edit anyway.
 
 | Track | Builder | Reviewer | Owns outright | May extend (additive only) |
 |---|---|---|---|---|
-| **A — Archive search** | Claude (Fable 5) | Codex | `src/features/archive/**`, `src-tauri/src/db/**`, `src/pages/chats/**` | — |
+| **A — Archive search** | Claude (Fable 5) | Codex | `src/features/archive/**`, `src-tauri/src/db/**`, `src/pages/chats/**` | `src-tauri/src/lib.rs` (ADR-010) |
 | **B — Research lookup** | Codex | Claude (Fable 5) | `src/features/research/**`, `src/lib/tools/**` | `src/config/ai-providers.constants.ts`, `src/hooks/use*Completion.ts` |
-| **C — Hardening** | Claude (Fable 5) | Codex | `src-tauri/src/keychain.rs`, `src/lib/storage/**`, `src-tauri/src/capture.rs`, `src-tauri/src/api.rs` | `src/config/stt.constants.ts`, `src-tauri/tauri.conf.json`, `src-tauri/info.plist` |
+| **C — Hardening** | Claude (Fable 5) | Codex | `src-tauri/src/keychain.rs`, `src/lib/storage/**`, `src-tauri/src/capture.rs`, `src-tauri/src/api.rs` | `src/config/stt.constants.ts`, `src-tauri/tauri.conf.json`, `src-tauri/info.plist`, `src-tauri/src/lib.rs` (ADR-010), `src-tauri/src/activate.rs` — the three `secure_storage_*` commands only (ADR-009) |
 
 **Owns outright** — the track may create, rewrite, or delete freely.
 
@@ -41,6 +41,16 @@ are different files, so A, B and C do not collide.
 Every track additionally owns `tests/**` for tests it writes, and may append to
 `docs/05-decisions.md`. **No track may touch `src-tauri/src/speaker/**` —
 `verify.sh` enforces this and fails closed.**
+
+`src-tauri/src/lib.rs` is the app's command-registration file and **both A and
+C need it** (ADR-010). Additive only: a `mod` declaration and entries in
+`generate_handler![]`. Do not reorder or restructure it — the other track is
+appending to the same list in a parallel worktree. The one sanctioned deletion
+is C5 removing the PostHog registration, and only once ADR-002 is decided.
+
+`src-tauri/Cargo.toml` is shared build config, orchestrator-owned on the same
+grounds as `package.json` (ADR-006). `keyring = "4"` is already added for C1;
+anything further is an escalation.
 
 The test harness itself — `package.json`, `bun.lock`, `vitest.config.ts` — is
 **orchestrator-owned shared infrastructure** (ADR-006), not track work. Vitest

@@ -239,6 +239,89 @@ the option to test first, and chose to proceed accepting the risk.
 
 ---
 
+## ADR-009 — C1's premise is false: `tauri-plugin-keychain` has no desktop implementation
+
+**Date:** 2026-08-24 · **Status:** Accepted
+
+**Context.** C1 in `prompts/03-track-c-hardening.md` says
+`tauri-plugin-keychain` "is already registered in the Rust layer but never
+called from the frontend", implying the fix is a frontend change. The Track C
+builder escalated instead of proceeding, and it was right to. Verified
+independently by the orchestrator against the vendored crate source that
+`src-tauri/Cargo.lock` actually resolves — `tauri-plugin-keychain` 2.0.2:
+
+- `src/lib.rs`: `// mod commands;` and
+  `// .invoke_handler(tauri::generate_handler![commands::keychain])` are **both
+  commented out**. `init()` builds a plugin registering **zero commands**.
+- `src/desktop.rs`: `pub struct Keychain<R>(AppHandle<R>)` — the whole desktop
+  implementation, with **no methods**. Real work exists only in `src/mobile.rs`.
+- `src-tauri/capabilities/default.json:12-15` grants `keychain:allow-get-item`,
+  `allow-save-item` and `allow-remove-item` — permissions for commands that do
+  not exist on this platform.
+- `src-tauri/src/lib.rs:53` registers the plugin. On macOS it is a no-op shell.
+
+So `invoke("plugin:keychain|get_item")` fails with *command not found* on
+desktop. C1 is not a wiring job; the Keychain layer must be written in Rust.
+
+The builder also corrected the prompt's attribution: C1 names `api.rs` as the
+home of plaintext `secure_storage.json`, but `api.rs:35-81` only *reads* it.
+The commands that **write** it are `secure_storage_save/get/remove` at
+`activate.rs:67`, `:97` and `:122` — a file no track owned.
+
+**Decision.**
+
+1. `keyring = "4"` (4.1.6) added to `src-tauri/Cargo.toml` by the orchestrator,
+   as shared build config on the ADR-006 grounds. Verified to compile on this
+   machine. Default features are kept deliberately: `default = [v1]` and `v1`
+   pulls `apple-native-keyring-store/keychain`, so the macOS store is real.
+   Trimming to apple-only would have to reach a sub-feature the parent crate
+   does not re-export, and getting that wrong yields a store that compiles and
+   silently does not persist — not a trade worth making for build time.
+2. Track C may extend `src-tauri/src/activate.rs`, **limited to the three
+   `secure_storage_*` commands**. It already owns `api.rs` and the new
+   `keychain.rs`.
+3. Shelling out to `/usr/bin/security` is rejected, as the builder proposed —
+   it leaks secrets through `ps` argv.
+
+**Consequences.** C1 is materially bigger than its prompt implies: not "call an
+existing plugin" but "implement a Keychain command surface in Rust, then
+migrate both the localStorage provider keys and the plaintext
+`secure_storage.json` onto it". The verify criteria are unchanged and still
+right. **Ranjiv should know C1 grew** — this is scope discovered, not scope
+added.
+
+The frontend half needs no widening: all provider-secret persistence flows
+through `safeLocalStorage` in `src/lib/storage/helper.ts`, which Track C owns
+outright.
+
+---
+
+## ADR-010 — `src-tauri/src/lib.rs` is shared; A and C both extend it
+
+**Date:** 2026-08-24 · **Status:** Accepted
+
+**Context.** Resolving ADR-009 surfaced that Track C needs `mod keychain;` and
+`generate_handler![]` entries in `src-tauri/src/lib.rs`, which no track owned.
+Checking whether that was C-specific showed it is not: **Track A has the same
+requirement and has not hit it yet.** A1 step 3 is "expose a Tauri command for
+search" — a command must be registered in the same `generate_handler![]` list.
+Track A owns `src-tauri/src/db/**` but not `lib.rs`, so A1 would have stalled on
+the identical escalation a round later.
+
+**Decision.** Both A and C may extend `src-tauri/src/lib.rs`, **additive only**:
+a `mod` declaration and entries in `generate_handler![]`. No reordering, no
+restructuring — the other track is appending to the same list in a parallel
+worktree. The single sanctioned deletion is C5 removing the PostHog
+registration, and only after ADR-002 is decided.
+
+**Consequences.** Two tracks appending to one list in separate worktrees will
+conflict at merge. It is a trivial conflict — two added lines — and preferable
+to the alternative of routing every command registration through the
+orchestrator. Fixed pre-emptively for A rather than waiting for it to escalate,
+which is the ADR-005 lesson applied forward instead of backward.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
