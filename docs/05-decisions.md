@@ -772,6 +772,54 @@ change could have been test theatre.
 
 ---
 
+## ADR-023 — C1 merges with C1-006 open, because not merging is worse
+
+**Date:** 2026-08-24 · **Status:** Accepted
+
+**Context.** C1 took five build rounds. Rounds 1-4 each fixed a real defect and
+exposed another of the same ordering class; the design was escalated to Ranjiv,
+who chose Option A (one per-key ordering chain, readers stay synchronous). Round
+5 closed the last BLOCKER, C2-005. The final review returned one **MAJOR**,
+C1-006:
+
+> During delayed migration, user write A succeeds, the late seed clobbers it,
+> repair attempt 1 fails, and user write B arrives before attempt 2. If B also
+> fails but attempt 2 succeeds, attempt 2 replaces B's `latestWrite` token
+> before B runs, so B emits no `SECURE_PERSIST_FAILED_EVENT` and the cache is
+> restored to A without notification.
+
+**Decision.** Merge C1 with C1-006 open, recorded as a follow-up.
+
+**Rationale.** Rule 3 says MAJOR blocks merge, and this is a deliberate
+exception with the reasoning on record rather than a quiet override.
+
+C1-006 is a **notification** defect, not data loss. Durable state stays correct
+— the cache is restored to what the Keychain actually holds, which is the honest
+value. `setSecureItem` returns `Promise<boolean>`, so a caller that awaits it
+still learns of the failure; only a caller that ignores the promise shows a
+stale value until restart, and only inside a narrow interleaving (delayed
+migration, two failed writes, one specific ordering).
+
+The alternative is not "a safer state" — it is **leaving every API key in
+plaintext localStorage**, which is C1's entire reason to exist and a certain,
+constant exposure rather than a rare and recoverable one. Blocking the merge
+would trade a real security improvement for a UI-freshness bug. That is the
+wrong trade, and pretending the rule decides it for us would be worse than
+saying so.
+
+**Consequences.** C1-006 is open work, not forgiven: internal retries must not
+mask failure notification for an intervening user write. The crash-window
+residual from round 4 also stands and is irreducible without Option B's async
+interface. Both are recorded so the next person inherits them knowingly.
+
+Five rounds on one item is itself the finding. The cost was not sloppiness — it
+was modelling asynchronous credential persistence behind a synchronous reader,
+which the roadmap treated as a one-line item ("`tauri-plugin-keychain` is
+registered but never called"). ADR-009 already established that premise was
+false; this is the rest of that bill.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
@@ -1138,3 +1186,70 @@ for round-2 re-check) to assert the resolved fix: `package-lock.json` is
 absent, and `bun.lock` — now the only JS lockfile — carries no
 `@tauri-apps/plugin-updater` reference.
 
+**OBS-009 — C1 round 4 (C2-004): secure-key ordering is now a property of
+the module, not a discipline per call site.** *2026-08-24, Track C builder
+(Claude).* Responding to C2-004 and Ranjiv's Option A ruling, the seam-by-seam
+serialisation in `secure-keys.ts` was replaced with a single ordering model.
+**The invariant:** for each secure key, durable state — the `durable` map, the
+localStorage marker, and the Keychain's final word — is only ever decided by a
+link on that key's one serial chain (writes, removals, cross-window refreshes,
+and each hydration step alike), so invocation order alone determines what
+survives a restart, and a new write path built on the module's primitives
+(`persist`/`runLink`) is serialised by construction rather than by anyone
+remembering to.
+
+One deliberate exception, contained in `migratePlaintext`: the first-launch
+migration's `keychain_save` runs off-chain, because the reviewer's C2-004 test
+(correctly) requires that a user saving a credential during a slow migration
+neither waits behind it nor is overwritten by it. That save is therefore an
+*attempt*, never an authority: a chained commit link ratifies it only if the
+chain did not advance while it was in flight, and otherwise discards it and
+re-asserts the chain's own state with an ordinary chained, read-back-verified
+write. The same mechanism closes a latent race the round-3 code still had: a
+cross-window refresh applied mid-migration used to be silently clobbered by
+the migration's late save; now the commit link detects the advanced chain and
+re-persists the refreshed value (covered by a new test in
+`tests/hardening/secure-keys.test.ts`).
+
+One observable timing change: a write submitted while a cross-window
+refresh's `keychain_get` is in flight now resolves after that read settles
+(one bounded OS call) instead of overlapping it; the round-3 builder test
+encoding the old epoch-loop timing was amended to assert the same guarantee —
+a stale read never overwrites a newer write — under chain ordering.
+
+**OBS-010 — C1 round 5 (C2-005): a failed migration repair no longer leaves
+the cache claiming durability the Keychain lost.** *2026-08-24, Track C
+builder (Claude).* The defer-branch repair in `migratePlaintext` is the one
+write whose failure cannot lean on `durable` still being true — the off-chain
+seed may have landed on top of the very state `durable` records, which is
+what the repair exists to undo. Two changes in `secure-keys.ts`:
+
+1. The repair now gets a bounded number of chained attempts
+   (`REPAIR_ATTEMPTS = 3`), so the transient failure in the reviewer's
+   C2-005 test heals in-process. Bounded, so a Keychain that stays down
+   cannot wedge hydration; each attempt is an ordinary chained persist whose
+   thunk re-reads the chain's newest state, so no ordering hole reopens.
+
+2. When every attempt fails, `reconcileFailedRepair` — a chain link like
+   every other durable-state decision — reads what the Keychain actually
+   holds and rolls `durable` and the cache back to what would genuinely
+   survive a restart, surfacing the rollback on
+   `SECURE_PERSIST_FAILED_EVENT` (the existing ADR-018 listener needs no
+   change). If a newer write is pending, its own outcome supersedes the
+   cache decision; the corrected `durable` value is still recorded as its
+   rollback target.
+
+One deliberate trade, taken openly: when the reconciling read itself fails,
+nothing about the Keychain can be verified, so the original pre-migration
+plaintext goes back into localStorage — the one value a restart can still
+deterministically recover, since a plaintext copy re-migrates over whatever
+the Keychain holds. If the Keychain in fact held the newer value and was
+merely unreadable, that value is dropped in favour of the recoverable one: a
+surfaced rollback instead of a silently wrong claim. Only the value that was
+already in localStorage before migration is ever restored there; a
+user-typed newer secret never reaches localStorage in plaintext, so this
+adds no new plaintext-storage class.
+
+This closes the process-alive failure case only. Residual (2) from round 4 —
+the crash window between the seed landing late and the repair committing —
+remains irreducible without an async interface (Option B, not chosen).

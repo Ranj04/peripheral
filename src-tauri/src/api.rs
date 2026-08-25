@@ -1,12 +1,11 @@
+use crate::keychain::{legacy_storage_path, load_secure_storage, KeychainStore, LoadedStorage};
 use base64::{engine::general_purpose, Engine as _};
 use futures_util::StreamExt;
 use reqwest::multipart::{Form, Part};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::env;
-use std::fs;
-use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_machine_uid::MachineUidExt;
 
 fn get_app_endpoint() -> Result<String, String> {
@@ -31,40 +30,21 @@ fn get_api_access_key() -> Result<String, String> {
     }
 }
 
-// Secure storage functions
-fn get_secure_storage_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to get app data directory: {}", e))?;
-
-    fs::create_dir_all(&app_data_dir)
-        .map_err(|e| format!("Failed to create app data directory: {}", e))?;
-
-    Ok(app_data_dir.join("secure_storage.json"))
-}
-
-#[derive(Debug, Serialize, Deserialize, Default)]
-struct SecureStorage {
-    license_key: Option<String>,
-    instance_id: Option<String>,
-    selected_pluely_model: Option<String>,
-}
-
 pub async fn get_stored_credentials(
     app: &AppHandle,
 ) -> Result<(String, String, Option<Model>), String> {
-    let storage_path = get_secure_storage_path(app)?;
+    let store = KeychainStore::from_app(app);
+    let legacy_path = legacy_storage_path(app)?;
 
-    if !storage_path.exists() {
-        return Err("No license found. Please activate your license first.".to_string());
-    }
-
-    let content = fs::read_to_string(&storage_path)
-        .map_err(|e| format!("Failed to read storage file: {}", e))?;
-
-    let storage: SecureStorage = serde_json::from_str(&content)
-        .map_err(|e| format!("Failed to parse storage file: {}", e))?;
+    let storage = match load_secure_storage(&store, &legacy_path)? {
+        LoadedStorage::Found(storage) => storage,
+        LoadedStorage::Absent => {
+            return Err("No license found. Please activate your license first.".to_string())
+        }
+        LoadedStorage::CorruptLegacy(e) => {
+            return Err(format!("Failed to parse storage file: {}", e))
+        }
+    };
 
     let license_key = storage
         .license_key

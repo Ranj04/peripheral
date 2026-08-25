@@ -5,7 +5,7 @@ import {
   STORAGE_KEYS,
 } from "@/config";
 import { getPlatform, safeLocalStorage, trackAppStart } from "@/lib";
-import { getShortcutsConfig } from "@/lib/storage";
+import { getShortcutsConfig, SECURE_PERSIST_FAILED_EVENT } from "@/lib/storage";
 import {
   getCustomizableState,
   setCustomizableState,
@@ -448,6 +448,38 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     };
     window.addEventListener("storage", handleStorageChange);
     return () => window.removeEventListener("storage", handleStorageChange);
+  }, []);
+
+  // Track C (ADR-018): a Keychain write failed and the secure-key cache was
+  // rolled back. Non-empty rollback targets are re-read by loadData via the
+  // storage event above; when the rollback target is empty (a first
+  // credential that failed to save) loadData's truthy guards skip it, so the
+  // optimistic React state must be cleared here or the UI keeps showing a
+  // credential that was never saved. detail carries the key name only.
+  useEffect(() => {
+    const handlePersistFailed = (e: Event) => {
+      const key = (e as CustomEvent<{ key: string }>).detail?.key;
+      if (!key) return;
+      console.error(
+        `Could not save a credential change to the macOS Keychain (${key}); the change was not kept.`
+      );
+      if (safeLocalStorage.getItem(key) !== null) return;
+      if (key === STORAGE_KEYS.SELECTED_AI_PROVIDER) {
+        setSelectedAIProvider({ provider: "", variables: {} });
+      } else if (key === STORAGE_KEYS.SELECTED_STT_PROVIDER) {
+        setSelectedSttProvider({ provider: "", variables: {} });
+      } else if (key === STORAGE_KEYS.CUSTOM_AI_PROVIDERS) {
+        setCustomAiProviders([]);
+      } else if (key === STORAGE_KEYS.CUSTOM_SPEECH_PROVIDERS) {
+        setCustomSttProviders([]);
+      }
+    };
+    window.addEventListener(SECURE_PERSIST_FAILED_EVENT, handlePersistFailed);
+    return () =>
+      window.removeEventListener(
+        SECURE_PERSIST_FAILED_EVENT,
+        handlePersistFailed
+      );
   }, []);
 
   // Check if the current AI provider/model supports images
