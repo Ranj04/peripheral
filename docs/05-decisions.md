@@ -694,6 +694,47 @@ have been easy to keep "zero frontend edits needed" as a small win from OBS-002.
 
 ---
 
+## ADR-019 — One shared Cargo target directory for all worktrees
+
+**Date:** 2026-08-24 · **Status:** Accepted
+
+**Context.** When the worktrees were created, the orchestrator explicitly
+considered sharing `CARGO_TARGET_DIR` and rejected it, reasoning that "each
+worktree has its own target — correctness and independence matter more, and it
+is a one-time cost."
+
+That was wrong, and it stopped the run. Measured afterwards:
+
+| | build dir |
+|---|---|
+| `aside-track-a` | 5.7 GB |
+| `aside-track-b` | 9.0 GB |
+| `aside-track-c` | 9.6 GB |
+| `peripheral.ai` | 13 GB |
+
+Roughly **26 GB across the worktrees**, four copies of the same compiled
+dependencies. The machine reached zero free space mid-run: the Bash tool could
+not create its own output file, every command failed before executing, Track D
+died on dispatch, and recovery needed the user. Free space was never checked
+before committing to the four-target layout — on a disk already at 99%.
+
+**Decision.** `CARGO_TARGET_DIR` defaults to `$HOME/.aside-cargo-target` for
+every worktree, set in `scripts/verify.sh` and exported when dispatching
+builders. Overridable.
+
+**Rationale.** The isolation being bought was largely imaginary: cargo takes a
+lock on a shared target directory, so concurrent builds **serialise** rather
+than corrupt each other. The real cost of sharing is wall-clock when two tracks
+build at once. The real cost of not sharing was 26 GB and a halted session.
+
+**Consequences.** Two tracks building simultaneously will block on the lock;
+that is the trade and it is the right one. Deleting the shared directory is
+always safe — it costs one cold rebuild. Build artifacts are **not** reclaimed
+when a build finishes, when the app runs, or when anything is closed; they only
+grow until deleted, which is worth stating plainly because it is not obvious.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*

@@ -29,6 +29,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
 BASE="${ASIDE_BASE_BRANCH:-main}"
+
+# One Rust build directory for every worktree (ADR-019). Four private targets
+# cost ~26GB and filled the disk mid-run; the same compiled dependencies four
+# times over was never worth the isolation. Cargo locks a shared target dir, so
+# concurrent track builds serialise rather than corrupt. Override if you need to.
+: "${CARGO_TARGET_DIR:=$HOME/.aside-cargo-target}"
+export CARGO_TARGET_DIR
 FENCED_DIR="src-tauri/src/speaker"
 BASELINE_DIR=".verify-baseline"
 BASELINE_STATE="$BASELINE_DIR/state"
