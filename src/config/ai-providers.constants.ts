@@ -98,7 +98,6 @@ export const AI_PROVIDERS = [
   },
   {
     id: "perplexity",
-    toolProtocol: "openai",
     curl: `curl -X POST https://api.perplexity.ai/chat/completions \\
   -H "Authorization: Bearer {{API_KEY}}" \\
   -H "Content-Type: application/json" \\

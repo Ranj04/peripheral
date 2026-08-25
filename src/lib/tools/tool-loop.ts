@@ -3,6 +3,7 @@ import {
   parseToolResponse,
   translateToolDefinitions,
 } from "./provider-adapters";
+import { TerminalToolError } from "./types";
 import type {
   NormalizedToolCall,
   NormalizedToolResult,
@@ -58,13 +59,17 @@ async function executeToolCall(
       isError: false,
     };
   } catch (error) {
+    const message = errorMessage(error);
     return {
       id: call.id,
       name,
       content: serializeResult({
-        error: `Tool ${name} failed: ${errorMessage(error)}`,
+        error: `Tool ${name} failed: ${message}`,
       }),
       isError: true,
+      ...(error instanceof TerminalToolError
+        ? { terminalContent: message }
+        : {}),
     };
   }
 }
@@ -131,6 +136,14 @@ export async function runToolCallLoop({
     const results = await Promise.all(
       parsed.toolCalls.map((call) => executeToolCall(call, availableTools))
     );
+    const terminalResult = results.find((result) => result.terminalContent);
+    if (terminalResult?.terminalContent) {
+      return {
+        content: terminalResult.terminalContent,
+        hops: hops + 1,
+        termination: "terminal_tool_error",
+      };
+    }
     messages = appendToolResults(
       protocol,
       messages,

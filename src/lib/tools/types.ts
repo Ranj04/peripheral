@@ -3,6 +3,13 @@ export type ToolProtocol = "openai" | "anthropic";
 export type JsonSchema = Record<string, unknown>;
 export type ToolInput = Record<string, unknown>;
 
+export class TerminalToolError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TerminalToolError";
+  }
+}
+
 export interface ResearchTool {
   name: string;
   description: string;
@@ -29,7 +36,8 @@ export type ToolLoopTermination =
   | "completed"
   | "plain_completion"
   | "max_hops"
-  | "malformed_response";
+  | "malformed_response"
+  | "terminal_tool_error";
 
 export interface ToolLoopResult {
   content: string;
@@ -64,6 +72,7 @@ export interface NormalizedToolResult {
   name: string;
   content: string;
   isError: boolean;
+  terminalContent?: string;
 }
 
 export interface ParsedToolResponse {

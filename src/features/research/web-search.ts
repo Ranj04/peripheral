@@ -1,12 +1,19 @@
 import { STORAGE_KEYS } from "@/config";
 import { safeLocalStorage } from "@/lib/storage";
-import type { ResearchTool, ToolInput } from "@/lib/tools";
+import {
+  TerminalToolError,
+  type ResearchTool,
+  type ToolInput,
+} from "@/lib/tools";
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 
 export const PERPLEXITY_SEARCH_URL = "https://api.perplexity.ai/search";
+export const WEB_SEARCH_UNAVAILABLE_MESSAGE =
+  "Web search requires a configured Perplexity API key. No usable key is available, so I did not search the web and will not answer this current-information request from memory. Configure the search key and try again.";
 const DEFAULT_RESULT_LIMIT = 5;
 
 type Fetcher = typeof fetch;
-type ApiKeyReader = () => string | null;
+type ApiKeyReader = () => string | null | Promise<string | null>;
 
 interface PerplexitySearchResult {
   title?: unknown;
@@ -73,7 +80,7 @@ function parseResults(payload: PerplexitySearchResponse) {
 }
 
 export function createWebSearchTool(
-  fetcher: Fetcher = fetch,
+  fetcher: Fetcher = tauriFetch,
   getApiKey: ApiKeyReader = getSelectedPerplexityApiKey
 ): ResearchTool {
   return {
@@ -93,11 +100,9 @@ export function createWebSearchTool(
     },
     execute: async (input) => {
       const query = queryFrom(input);
-      const apiKey = getApiKey();
+      const apiKey = await getApiKey();
       if (!apiKey) {
-        throw new Error(
-          "Select Perplexity and configure its API key in settings to use web search"
-        );
+        throw new TerminalToolError(WEB_SEARCH_UNAVAILABLE_MESSAGE);
       }
 
       const response = await fetcher(PERPLEXITY_SEARCH_URL, {

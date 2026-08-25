@@ -764,3 +764,59 @@ model and can recover without making a network request. Aside currently retains
 only the selected provider's credentials, so making a Perplexity search key
 independent of the selected model would require a settings/storage contract
 outside Track B ownership. B2 does not add one.
+
+**OBS-005 — B2 round-1 review: two non-finding observations.**
+*2026-08-24, Track B round-1 reviewer (Claude).*
+
+1. **B2 activation ends streaming for tool-protocol providers.** With
+   `RESEARCH_TOOLS` now non-empty, every completion for a provider carrying a
+   `toolProtocol` (openai, anthropic, and this diff's perplexity) routes
+   through `createCurlToolTransport`, which sends `stream: false` and yields
+   the whole answer as one chunk; providers *without* a protocol also lose
+   streaming because `collectPlainCompletion` buffers the stream before
+   yielding (`src/lib/tools/fetch-ai-with-tools.ts:24`). No wrong output —
+   the answer is identical, delivered all at once — so this is the designed
+   B1 degradation finally becoming user-visible, not a defect in a changed
+   line. Logged because the UX regression will be noticed and someone will
+   go looking for the commit.
+2. **Pre-existing (B1, merged): the tool transport uses the webview's global
+   `fetch`, not `tauriFetch`.** Upstream routes all provider traffic through
+   `@tauri-apps/plugin-http` precisely to bypass webview CORS
+   (`src/lib/functions/ai-response.function.ts:9`). The B1 transport
+   (`src/lib/tools/curl-tool-transport.ts:130`) happens to work for the
+   currently tool-flagged chat endpoints — `api.perplexity.ai/chat/completions`
+   answers preflight with 204 + permissive CORS headers (verified 2026-08-24)
+   — but any future provider whose endpoint does not serve CORS will fail on
+   the tool path while working on the plain path. Traces to no line in the B2
+   diff; noted so the divergence from the app's transport convention is on
+   record.
+
+## ADR-017 — Provider-independent web-search key awaits Track C's storage interface
+
+**Date:** 2026-08-24 · **Status:** Escalated by Track B builder in B2 round 2
+
+**Context.** The B2 review correctly found that the existing
+`src/lib/storage/**` surface can read only `curl_selected_ai_provider`. It has
+no operation that reads credentials by provider id. Removing Perplexity's
+invalid tool protocol means a tools-capable chat provider can request
+`web_search`, but its selected-provider record cannot also hold Perplexity's
+Search API key. Track B does not own storage or settings and must not create a
+parallel credential store while Track C's C1 Keychain work is landing.
+
+**Required interface.** Track B needs this export from `src/lib/storage/**`:
+
+```ts
+getProviderApiKey(providerId: string): Promise<string | null>
+```
+
+For `providerId === "perplexity"`, it must retrieve the named Perplexity
+credential regardless of which chat provider is selected. Returning `null`
+must mean no credential is configured or accessible. Once C1 supplies this,
+Track B will pass `() => getProviderApiKey("perplexity")` to
+`createWebSearchTool`; its key-reader seam already accepts a promise.
+
+**Interim behavior.** Missing key access is a terminal, user-visible tool
+failure: Aside states that no web search occurred and refuses to let the outer
+model answer the current-information request from memory. This is deliberately
+honest but does not satisfy B2's provider-independent web-search criterion;
+that wiring is accepted-deferred until C1 merges.

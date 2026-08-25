@@ -3,13 +3,18 @@ import {
   createResearchTools,
   getSelectedPerplexityApiKey,
   RESEARCH_TOOLS,
+  WEB_SEARCH_UNAVAILABLE_MESSAGE,
 } from "@/features/research";
 import { runToolCallLoop } from "@/lib/tools";
 import type { TranscriptSearchResult } from "@/features/archive/query";
 import { AI_PROVIDERS } from "@/config";
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+
+vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.mocked(tauriFetch).mockReset();
 });
 
 function openAIToolCall(name: string, input: Record<string, unknown>) {
@@ -159,9 +164,9 @@ describe("research search tools", () => {
       "search_archive",
       "web_search",
     ]);
-    expect(AI_PROVIDERS.find(({ id }) => id === "perplexity")).toMatchObject({
-      toolProtocol: "openai",
-    });
+    expect(
+      AI_PROVIDERS.find(({ id }) => id === "perplexity")
+    ).not.toHaveProperty("toolProtocol");
   });
 
   it("reads the web key through storage only for the selected Perplexity provider", () => {
@@ -178,7 +183,30 @@ describe("research search tools", () => {
     expect(getItem).toHaveBeenCalledWith("curl_selected_ai_provider");
   });
 
-  it("lets the B1 loop recover when web search throws before networking", async () => {
+  it("uses Tauri HTTP rather than the webview fetch by default", async () => {
+    const webviewFetch = vi.fn(() => {
+      throw new Error("CORS blocked");
+    });
+    vi.stubGlobal("fetch", webviewFetch);
+    vi.mocked(tauriFetch).mockResolvedValue(
+      new Response(JSON.stringify({ results: [] }), { status: 200 })
+    );
+    const tools = createResearchTools({
+      searchArchive: vi.fn(),
+      getWebSearchApiKey: () => "perplexity-key",
+    });
+
+    await expect(
+      tools.find(({ name }) => name === "web_search")?.execute({
+        query: "latest funding round",
+      })
+    ).resolves.toMatchObject({ source: "web" });
+
+    expect(tauriFetch).toHaveBeenCalledOnce();
+    expect(webviewFetch).not.toHaveBeenCalled();
+  });
+
+  it("ends the loop honestly when web search has no configured key", async () => {
     const fetcher = vi.fn();
     const tools = createResearchTools({
       searchArchive: vi.fn(),
@@ -189,13 +217,7 @@ describe("research search tools", () => {
       .fn()
       .mockResolvedValueOnce(
         openAIToolCall("web_search", { query: "latest funding round" })
-      )
-      .mockImplementationOnce(async ({ messages }) => {
-        expect(JSON.stringify(messages)).toContain(
-          "Select Perplexity and configure its API key"
-        );
-        return openAIText("I could not search the web, so I won't guess.");
-      });
+      );
 
     const result = await runToolCallLoop({
       provider: { id: "openai", toolProtocol: "openai" },
@@ -205,7 +227,12 @@ describe("research search tools", () => {
       plainCompletion: vi.fn(),
     });
 
-    expect(result.content).toBe("I could not search the web, so I won't guess.");
+    expect(result).toEqual({
+      content: WEB_SEARCH_UNAVAILABLE_MESSAGE,
+      hops: 1,
+      termination: "terminal_tool_error",
+    });
+    expect(request).toHaveBeenCalledOnce();
     expect(fetcher).not.toHaveBeenCalled();
   });
 });

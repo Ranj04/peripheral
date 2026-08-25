@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   MAX_TOOL_HOPS,
   runToolCallLoop,
+  TerminalToolError,
   translateToolDefinitions,
   type ResearchTool,
 } from "@/lib/tools";
@@ -132,6 +133,36 @@ describe("runToolCallLoop", () => {
 
     expect(result.content).toBe("I recovered without that lookup.");
     expect(result.termination).toBe("completed");
+  });
+
+  it("returns a terminal tool error without asking the model to improvise", async () => {
+    const unavailableTool: ResearchTool = {
+      ...lookupTool,
+      name: "current_lookup",
+      execute: vi.fn(async () => {
+        throw new TerminalToolError(
+          "Current lookup is unavailable; no lookup was performed."
+        );
+      }),
+    };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(openAIToolCall("call-1", "current_lookup", "{}"));
+
+    const result = await runToolCallLoop({
+      provider: { id: "openai", toolProtocol: "openai" },
+      initialMessages: [{ role: "user", content: "What is current?" }],
+      tools: [unavailableTool],
+      request,
+      plainCompletion: vi.fn(),
+    });
+
+    expect(result).toEqual({
+      content: "Current lookup is unavailable; no lookup was performed.",
+      hops: 1,
+      termination: "terminal_tool_error",
+    });
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("terminates a model that always requests another tool at three hops", async () => {
