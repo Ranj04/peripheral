@@ -400,11 +400,30 @@ encoder stays in the tree, tested and unreachable from a running app: C1-001's
 fix removes the env-var opt-in and has the capture command return its real mime
 type, so C6 becomes a mechanical flip rather than a search-and-replace.
 
-Correction to OBS-003 for the record: its claim that "the hosted-API path
-already labels payloads `image/jpeg` while feeding PNG bytes" is unsupported.
-The only `image/jpeg` strings in the tree are in a dev provider-creation form's
-example template (`CreateEditProvider.tsx:110`). A user copying that example
-would hit the incoherence; the hosted path would not.
+**Correction, and then a correction to the correction.** This ADR originally
+recorded OBS-003's claim — that "the hosted-API path already labels payloads
+`image/jpeg` while feeding PNG bytes" — as unsupported. **That was wrong, and
+the orchestrator was wrong.** The grep behind it covered only the TypeScript
+tree (`src --include='*.ts' --include='*.tsx'`) and therefore could not see the
+Rust half of the codebase.
+
+The claim is correct. `src-tauri/src/api.rs:538` and `:549` both build
+`format!("data:image/jpeg;base64,{}", …)` around bytes that are PNG. The path is
+reachable: in hosted mode (`shouldUsePluelyAPI()`), `capture_to_base64` output
+flows through `fetchAIResponse` → `fetchPluelyAIResponse`
+(`ai-response.function.ts:107`) → `chat_stream_response`. The dev form's example
+template (`CreateEditProvider.tsx:110`) is a *fourth* site, not the only one.
+
+This moves C6's scoping in the **opposite** direction from the original
+correction: two of the sweep's sites are in `api.rs`, which Track C **owns
+outright**, so part of C6 is C's own work rather than a cross-track ask.
+
+Recorded at length because of how it was caught. The Track C builder was told
+its claim was unsupported by the orchestrator and did not withdraw it — it
+re-checked, found the grep's blind spot, and came back with the file, the line
+numbers and the call chain. That is Rule 5's "sycophantic collapse" check
+working in the direction nobody plans for: the reviewer of last resort being
+wrong.
 
 ---
 
