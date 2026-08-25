@@ -1072,3 +1072,17 @@ component's `relaunch` call, and the Rust side never registered
 `tauri_plugin_process` at all, so the call could never have worked. Left in
 place; removing it is not D1 scope.
 
+**OBS-007 — D1 review fix: `package-lock.json` deleted, not regenerated.**
+*2026-08-24, Track D builder (Claude).* Codex's D1 finding: removing the
+updater from `package.json` left three references in `package-lock.json`, so
+anyone running `npm install` instead of `bun install` would reinstate the
+updater. The fix is deletion rather than regeneration: `CLAUDE.md` declares
+the package manager is Bun, nothing in the repo references
+`package-lock.json` (no CI, no scripts), and a second lockfile that nothing
+regenerates can silently disagree with `bun.lock` forever — this finding is
+itself the first instance of exactly that drift. Codex's failing test read
+the npm lockfile directly and assumed regeneration; it was adapted (openly,
+for round-2 re-check) to assert the resolved fix: `package-lock.json` is
+absent, and `bun.lock` — now the only JS lockfile — carries no
+`@tauri-apps/plugin-updater` reference.
+
