@@ -11,7 +11,7 @@ import {
 } from "@/config";
 import {
   safeLocalStorage,
-  shouldUsePluelyAPI,
+  shouldUseHostedAPI,
   generateConversationTitle,
   saveConversation,
   CONVERSATION_SAVE_DEBOUNCE_MS,
@@ -235,8 +235,8 @@ export function useSystemAudio() {
             }
             const audioBlob = new Blob([bytes], { type: "audio/wav" });
 
-            const usePluelyAPI = await shouldUsePluelyAPI();
-            if (!selectedSttProvider.provider && !usePluelyAPI) {
+            const useHostedAPI = await shouldUseHostedAPI();
+            if (!selectedSttProvider.provider && !useHostedAPI) {
               setError("No speech provider selected.");
               return;
             }
@@ -245,7 +245,7 @@ export function useSystemAudio() {
               (p) => p.id === selectedSttProvider.provider
             );
 
-            if (!providerConfig && !usePluelyAPI) {
+            if (!providerConfig && !useHostedAPI) {
               setError("Speech provider config not found.");
               return;
             }
@@ -487,8 +487,8 @@ export function useSystemAudio() {
 
         let fullResponse = "";
 
-        const usePluelyAPI = await shouldUsePluelyAPI();
-        if (!selectedAIProvider.provider && !usePluelyAPI) {
+        const useHostedAPI = await shouldUseHostedAPI();
+        if (!selectedAIProvider.provider && !useHostedAPI) {
           setError("No AI provider selected.");
           return;
         }
@@ -496,14 +496,14 @@ export function useSystemAudio() {
         const provider = allAiProviders.find(
           (p) => p.id === selectedAIProvider.provider
         );
-        if (!provider && !usePluelyAPI) {
+        if (!provider && !useHostedAPI) {
           setError("AI provider config not found.");
           return;
         }
 
         try {
           for await (const chunk of fetchAIResponse({
-            provider: usePluelyAPI ? undefined : provider,
+            provider: useHostedAPI ? undefined : provider,
             selectedProvider: selectedAIProvider,
             systemPrompt: prompt,
             history: previousMessages,

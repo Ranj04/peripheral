@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Pluely",
+  "productName": "Peripheral",
   "version": "0.1.9",
-  "identifier": "com.srikanthnani.pluely",
+  "identifier": "com.ranjivj.peripheral",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Pluely - AI Assistant",
+        "title": "Peripheral",
         "width": 600,
         "height": 54,
         "decorations": false,
@@ -42,12 +42,12 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": ["info.plist", "pluely.desktop"],
-    "macOS": { "minimumSystemVersion": "10.13" }
+    "resources": ["info.plist", "peripheral.desktop"],
+    "macOS": { "minimumSystemVersion": "14.4" }
   },
   "plugins": {
     "sql": {
-      "preload": ["sqlite:pluely.db"]
+      "preload": ["sqlite:peripheral.db"]
     }
   }
 }

@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "pluely",
+      "name": "peripheral",
       "dependencies": {
         "@bany/curl-to-json": "^1.2.8",
         "@radix-ui/react-dialog": "^1.1.15",

@@ -1,17 +1,19 @@
-# Aside
+# Peripheral
 
 A personal meeting copilot for macOS. It hears both sides of a call, sees what's
 on screen, remembers all of it, and can look things up while you're still talking.
 
-**Aside** — as in the theatrical aside: a line delivered to you that the others
-on stage don't hear.
+**Peripheral** — as in peripheral vision: it sits at the edge of your attention,
+catching what you'd otherwise miss.
 
 ## Provenance
 
-Aside is a fork of **[Pluely](https://github.com/iamsrikanthnani/pluely)** by
-Srikanth Nani, licensed GPL-3.0. Pluely solved the genuinely hard problem —
-capturing the far end of a call on macOS via a CoreAudio process tap — and this
-project inherits that work wholesale. Aside is GPL-3.0 for the same reason.
+Peripheral is a modified fork of
+**[Pluely](https://github.com/iamsrikanthnani/pluely)** by Srikanth Nani,
+licensed GPL-3.0. Pluely solved the genuinely hard problem — capturing the far
+end of a call on macOS via a CoreAudio process tap — and this project inherits
+that work wholesale. Peripheral is GPL-3.0 for the same reason; the original
+licence and upstream README (`docs/UPSTREAM-README.md`) are retained.
 
 See `docs/01-assessment.md` for why Pluely was chosen over five alternatives.
 
@@ -66,6 +68,10 @@ matter, not a ToS problem.
 
 ## Renaming
 
-The name appears in exactly four places. To change it:
-`package.json:name`, `src-tauri/tauri.conf.json` (`productName`, `identifier`),
-`src-tauri/Cargo.toml:name`, and this file.
+The tree-wide rename to Peripheral landed with Track D (ADR-017): identifier
+`com.ranjivj.peripheral`, database `peripheral.db`, and the sweep across
+`src/` and `src-tauri/`. The name now lives in `package.json:name`,
+`src-tauri/tauri.conf.json` (`productName`, `identifier`),
+`src-tauri/Cargo.toml` (`name`, `lib.name`), plus UI strings; change it with
+a supervised sweep, not a blind find-and-replace — the upstream attribution
+here and in `LICENSE`/`docs/UPSTREAM-README.md` must survive any rename.

@@ -12,7 +12,7 @@ export const Audio = ({
   submit,
   setState,
 }: UseCompletionReturn) => {
-  const { selectedSttProvider, pluelyApiEnabled, selectedAudioDevices } =
+  const { selectedSttProvider, hostedApiEnabled, selectedAudioDevices } =
     useApp();
 
   const speechProviderStatus = selectedSttProvider.provider;
@@ -20,7 +20,7 @@ export const Audio = ({
   return (
     <Popover open={micOpen} onOpenChange={setMicOpen}>
       <PopoverTrigger asChild>
-        {(pluelyApiEnabled || speechProviderStatus) && enableVAD ? (
+        {(hostedApiEnabled || speechProviderStatus) && enableVAD ? (
           <AutoSpeechVAD
             key={selectedAudioDevices.input.id}
             submit={submit}
@@ -46,7 +46,7 @@ export const Audio = ({
         align="end"
         side="bottom"
         className={`w-80 p-3 ${
-          pluelyApiEnabled || speechProviderStatus ? "hidden" : ""
+          hostedApiEnabled || speechProviderStatus ? "hidden" : ""
         }`}
         sideOffset={8}
       >
