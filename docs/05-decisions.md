@@ -211,6 +211,48 @@ toolchain and runs clippy and tests.
 
 ---
 
+## ADR-008 — A1 search goes through the SQL plugin's `select`, not a bespoke Rust command
+
+**Date:** 2026-08-24 · **Status:** Accepted (Track A builder; flagged for orchestrator review)
+
+**Context.** The Track A prompt says "Expose a Tauri command for search". A
+bespoke `#[tauri::command]` in `src-tauri/src/db/` cannot be *registered*
+without editing the `tauri::generate_handler![...]` list in
+`src-tauri/src/lib.rs`, and cannot reach the plugin's SQLite connection
+without adding a direct `sqlx` dependency to `src-tauri/Cargo.toml`
+(`tauri-plugin-sql`'s `DbPool` query methods are `pub(crate)`). Both files are
+outside Track A's ownership in `docs/04-protocol.md`, and hard rule 3 says a
+path the prompt needs but the table omits is an escalation, not a licence.
+
+**Decision.** Ship A1 with the search IPC going through `tauri-plugin-sql`'s
+existing `select` command — the same Tauri command every other DB access in
+this app already uses. Everything search-specific stays in owned paths: the
+FTS5 table, backfill and sync triggers are migration 3
+(`src-tauri/src/db/migrations/messages-fts.sql`); the ranked-search SQL and
+MATCH-escaping live in `src/features/archive/query.ts` as a pure, tested
+module. No new dependency was added anywhere (the prompt's constraint to note
+any is satisfied vacuously — FTS5 is compiled into the bundled SQLite;
+verified: `libsqlite3-sys` 0.30.1 builds with `-DSQLITE_ENABLE_FTS5`).
+
+**Consequences.** Search results are assembled by SQLite (`snippet()`,
+`bm25()`), so the frontend does no post-processing that a Rust command would
+have done differently; the practical difference is only *which* IPC command
+carries the SQL string. If the orchestrator wants a native
+`search_transcripts` command anyway (e.g. to keep SQL out of the webview),
+that is a small follow-up requiring an ownership grant for one
+`invoke_handler` line in `src-tauri/src/lib.rs` plus a `sqlx` (or `rusqlite`)
+dependency decision — escalate, per hard rule 3, rather than Track A editing
+those files.
+
+**Also decided here (test harness).** The criteria tests drive the real
+migration SQL through the system `sqlite3` CLI (`tests/archive/harness.ts`).
+Reason: the harness may not gain dependencies (ADR-006), Node 20 has no
+`node:sqlite`, and `bun:sqlite` is unavailable because `bun run test` executes
+vitest under Node. The CLI is macOS-shipped, supports FTS5, and its `.timer`
+gives the query-time measurement criterion 1 asks for.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*

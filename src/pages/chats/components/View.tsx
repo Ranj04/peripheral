@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import moment from "moment";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { PageLayout } from "@/layouts";
 import { useHistory, useChatCompletion } from "@/hooks";
 import { useApp } from "@/contexts";
@@ -36,6 +36,9 @@ import {
 
 const View = () => {
   const { conversationId } = useParams();
+  // Set by a search-result click: the message to open the conversation at.
+  const [searchParams] = useSearchParams();
+  const targetMessageId = searchParams.get("message");
   const { hasActiveLicense, supportsImages } = useApp();
   const navigate = useNavigate();
   const [messages, setMessages] = useState<ChatConversation | null>(null);
@@ -66,15 +69,27 @@ const View = () => {
   }, [conversationId]);
 
   useEffect(() => {
-    // Scroll to bottom when messages load
+    // Scroll to the searched-for message when arriving from a search result,
+    // otherwise to the bottom when messages load
     if (messages?.messages.length) {
       setTimeout(() => {
-        completion.messagesEndRef.current?.scrollIntoView({
-          behavior: "smooth",
-        });
+        const target = targetMessageId
+          ? document.getElementById(`message-${targetMessageId}`)
+          : null;
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+          target.classList.add("rounded-lg", "ring-2", "ring-primary/60");
+          setTimeout(() => {
+            target.classList.remove("ring-2", "ring-primary/60");
+          }, 1800);
+        } else {
+          completion.messagesEndRef.current?.scrollIntoView({
+            behavior: "smooth",
+          });
+        }
       }, 100);
     }
-  }, [messages?.messages.length]);
+  }, [messages?.messages.length, targetMessageId]);
 
   const handleDelete = async () => {
     await confirmDelete();
@@ -171,7 +186,8 @@ const View = () => {
 
                 {/* Message */}
                 <div
-                  className={`flex gap-3 ${
+                  id={`message-${message.id}`}
+                  className={`flex gap-3 transition-shadow duration-500 ${
                     isUser ? "justify-end" : "justify-start"
                   }`}
                 >
