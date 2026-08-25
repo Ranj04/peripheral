@@ -292,3 +292,42 @@ their bodies to `keychain.rs` and C takes it from there); (c) the dead
 `tauri_plugin_keychain` registration and its capability entries get removed
 by whoever ends up owning those lines. C1 is parked until this is decided.
 Track C proceeds with C2 (independent).
+
+**OBS-003 — C2 ships JPEG support but cannot default to it: provider
+templates hardcode PNG mime types.** *2026-08-24, Track C builder (Claude).*
+C2 says "downscale on the long edge and encode JPEG". The downscale is
+default-on (2048px long edge cap, 82.8% payload reduction measured on a
+synthetic 5K capture — see `capture.rs` tests). JPEG encoding is implemented
+and reachable via command argument or `ASIDE_SCREENSHOT_FORMAT=jpeg`, but the
+**default stays PNG**, because the screenshot bytes flow into curl templates
+Track C does not own:
+
+- `src/config/ai-providers.constants.ts:24` — the built-in `claude` provider
+  uses Anthropic's native Messages API with
+  `"media_type": "image/png"`. Anthropic validates the declared media type
+  against the actual bytes, so JPEG bytes under that template are a hard 400
+  on every screenshot request. This alone forbids a silent default flip.
+- The other nine built-in templates label the payload
+  `data:image/png;base64,{{IMAGE}}` (mostly tolerated by OpenAI-compatible
+  servers, which sniff bytes, but the label would be a lie).
+- That file is Track B's additive-extend surface; Track C may not touch it.
+
+Note the hosted-API path (`api.rs:538,549`) *already* labels payloads
+`data:image/jpeg;base64` while upstream feeds it PNG bytes — mislabeled
+today, and actually *fixed* by JPEG output. The overlay preview
+(`src/pages/app/components/speech/index.tsx:289`) hardcodes a PNG data URL
+but WebKit sniffs content, so either format renders.
+
+For the orchestrator: to capture the remaining ~3-4x (JPEG q85 vs downscaled
+PNG), have whoever owns `ai-providers.constants.ts` change the ten mime
+strings `png`→`jpeg` in the same round that Track C flips
+`resolved_format`'s fallback to `Jpeg` — a two-line coordinated change.
+Until then the default is size-safe and provider-safe.
+
+The default cap is 2048 deliberately: it is OpenAI's own long-edge ceiling
+and above Anthropic's 1568, so a capped capture is never smaller than what
+the provider's server-side pipeline would reduce it to anyway — the size win
+provably cannot cost answer accuracy. The 10-case real-screenshot fixture in
+C2's verify text still needs a human-run pass (needs real keys + captures);
+if it holds, dropping the cap to 1568 raises the reduction to ~90% and is a
+one-constant change.

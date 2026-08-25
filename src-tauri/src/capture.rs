@@ -1,6 +1,8 @@
 use base64::Engine;
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{ColorType, GenericImageView, ImageEncoder};
+use image::imageops::{self, FilterType};
+use image::{ColorType, GenericImageView, ImageEncoder, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +38,110 @@ impl Default for CaptureState {
             overlay_active: Arc::new(AtomicBool::new(false)),
         }
     }
+}
+
+// Screenshot payloads are base64'd into vision requests and billed per byte.
+// A full-resolution 5K Retina PNG is ~10x more pixels than any current vision
+// API even looks at (Anthropic downscales past a 1568px long edge, OpenAI past
+// 2048), so everything the capture commands emit goes through this pipeline:
+// downscale to a long-edge cap, then encode. The cap and format resolve as
+// per-call argument > environment variable > default.
+//
+// JPEG output is implemented but PNG remains the default: the built-in Claude
+// provider template declares `"media_type": "image/png"` and Anthropic's API
+// rejects payloads whose bytes don't match the declared type. Flipping the
+// default requires the provider templates to change first — see OBS-003 in
+// docs/05-decisions.md.
+pub const DEFAULT_MAX_LONG_EDGE: u32 = 2048;
+pub const DEFAULT_JPEG_QUALITY: u8 = 85;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenshotFormat {
+    Png,
+    Jpeg,
+}
+
+fn env_setting(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn resolved_max_long_edge(arg: Option<u32>) -> u32 {
+    arg.filter(|v| *v > 0)
+        .or_else(|| env_setting("ASIDE_SCREENSHOT_MAX_LONG_EDGE")?.parse().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(DEFAULT_MAX_LONG_EDGE)
+}
+
+fn resolved_format(arg: Option<ScreenshotFormat>) -> ScreenshotFormat {
+    if let Some(format) = arg {
+        return format;
+    }
+    match env_setting("ASIDE_SCREENSHOT_FORMAT").as_deref() {
+        Some(v) if v.eq_ignore_ascii_case("jpeg") || v.eq_ignore_ascii_case("jpg") => {
+            ScreenshotFormat::Jpeg
+        }
+        _ => ScreenshotFormat::Png,
+    }
+}
+
+fn resolved_jpeg_quality(arg: Option<u8>) -> u8 {
+    arg.or_else(|| env_setting("ASIDE_SCREENSHOT_JPEG_QUALITY")?.parse().ok())
+        .map(|q: u8| q.clamp(1, 100))
+        .unwrap_or(DEFAULT_JPEG_QUALITY)
+}
+
+fn downscale_to_long_edge(image: RgbaImage, max_long_edge: u32) -> RgbaImage {
+    let (width, height) = image.dimensions();
+    let long_edge = width.max(height);
+    if long_edge <= max_long_edge {
+        return image;
+    }
+    let scale = max_long_edge as f64 / long_edge as f64;
+    let new_width = ((width as f64 * scale).round() as u32).max(1);
+    let new_height = ((height as f64 * scale).round() as u32).max(1);
+    imageops::resize(&image, new_width, new_height, FilterType::CatmullRom)
+}
+
+fn encode_screenshot_base64(
+    image: RgbaImage,
+    max_long_edge: Option<u32>,
+    format: Option<ScreenshotFormat>,
+    jpeg_quality: Option<u8>,
+) -> Result<String, String> {
+    let image = downscale_to_long_edge(image, resolved_max_long_edge(max_long_edge));
+    let bytes = match resolved_format(format) {
+        ScreenshotFormat::Png => {
+            let mut buffer = Vec::new();
+            PngEncoder::new(&mut buffer)
+                .write_image(
+                    image.as_raw(),
+                    image.width(),
+                    image.height(),
+                    ColorType::Rgba8.into(),
+                )
+                .map_err(|e| format!("Failed to encode to PNG: {}", e))?;
+            buffer
+        }
+        ScreenshotFormat::Jpeg => {
+            // JPEG carries no alpha channel; screen captures are opaque.
+            let rgb = image::DynamicImage::ImageRgba8(image).to_rgb8();
+            let mut buffer = Vec::new();
+            JpegEncoder::new_with_quality(&mut buffer, resolved_jpeg_quality(jpeg_quality))
+                .write_image(
+                    rgb.as_raw(),
+                    rgb.width(),
+                    rgb.height(),
+                    ColorType::Rgb8.into(),
+                )
+                .map_err(|e| format!("Failed to encode to JPEG: {}", e))?;
+            buffer
+        }
+    };
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 #[tauri::command]
@@ -201,6 +307,9 @@ pub async fn capture_selected_area(
     app: tauri::AppHandle,
     coords: SelectionCoords,
     monitor_index: usize,
+    max_long_edge: Option<u32>,
+    format: Option<ScreenshotFormat>,
+    jpeg_quality: Option<u8>,
 ) -> Result<String, String> {
     // Get the stored captured monitors
     let state = app.state::<CaptureState>();
@@ -225,21 +334,10 @@ pub async fn capture_selected_area(
     let width = coords.width.min(img_width - x);
     let height = coords.height.min(img_height - y);
 
-    // Crop the image to the selected area
+    // Crop the image to the selected area, then downscale and encode
     let cropped = monitor_info.image.view(x, y, width, height).to_image();
 
-    // Encode to PNG and base64
-    let mut png_buffer = Vec::new();
-    PngEncoder::new(&mut png_buffer)
-        .write_image(
-            cropped.as_raw(),
-            cropped.width(),
-            cropped.height(),
-            ColorType::Rgba8.into(),
-        )
-        .map_err(|e| format!("Failed to encode to PNG: {}", e))?;
-
-    let base64_str = base64::engine::general_purpose::STANDARD.encode(png_buffer);
+    let base64_str = encode_screenshot_base64(cropped, max_long_edge, format, jpeg_quality)?;
 
     captured_monitors.clear();
     drop(captured_monitors);
@@ -262,7 +360,12 @@ pub async fn capture_selected_area(
 }
 
 #[tauri::command]
-pub async fn capture_to_base64(window: tauri::WebviewWindow) -> Result<String, String> {
+pub async fn capture_to_base64(
+    window: tauri::WebviewWindow,
+    max_long_edge: Option<u32>,
+    format: Option<ScreenshotFormat>,
+    jpeg_quality: Option<u8>,
+) -> Result<String, String> {
     let monitor_fallback = window
         .current_monitor()
         .ok()
@@ -373,19 +476,135 @@ pub async fn capture_to_base64(window: tauri::WebviewWindow) -> Result<String, S
         let image = monitor
             .capture_image()
             .map_err(|e| format!("Failed to capture image: {}", e))?;
-        let mut png_buffer = Vec::new();
-        PngEncoder::new(&mut png_buffer)
+
+        encode_screenshot_base64(image, max_long_edge, format, jpeg_quality)
+    })
+    .await
+    .map_err(|e| format!("Task panicked: {}", e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A screenshot-like image: panel backgrounds, text-like glyph rows, and a
+    // gradient strip. Flat fills compress unrealistically well in PNG and
+    // would overstate the size win, so the fixture carries high-frequency
+    // detail comparable to a dense UI.
+    fn synthetic_screenshot(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| {
+            let panel = (x / 640 + y / 480) % 3;
+            let base = 200u8.saturating_add((panel * 18) as u8);
+            if y % 20 < 12 && (x * 31 + y * 17) % 7 < 3 {
+                // "text" pixels
+                image::Rgba([40, 42, 48, 255])
+            } else if y % 480 > 440 {
+                // gradient strip
+                let g = (x % 256) as u8;
+                image::Rgba([g, g / 2, 255 - g, 255])
+            } else {
+                image::Rgba([base, base, base.saturating_add(6), 255])
+            }
+        })
+    }
+
+    fn full_res_png_base64(image: &RgbaImage) -> String {
+        let mut buffer = Vec::new();
+        PngEncoder::new(&mut buffer)
             .write_image(
                 image.as_raw(),
                 image.width(),
                 image.height(),
                 ColorType::Rgba8.into(),
             )
-            .map_err(|e| format!("Failed to encode to PNG: {}", e))?;
-        let base64_str = base64::engine::general_purpose::STANDARD.encode(png_buffer);
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(buffer)
+    }
 
-        Ok(base64_str)
-    })
-    .await
-    .map_err(|e| format!("Task panicked: {}", e))?
+    fn decoded_dimensions(base64_str: &str) -> (u32, u32) {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64_str)
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap();
+        (img.width(), img.height())
+    }
+
+    // The C2 acceptance criterion: a 5K-display capture must shrink by >80%
+    // with the default settings.
+    #[test]
+    fn five_k_payload_drops_more_than_80_percent() {
+        let image = synthetic_screenshot(5120, 2880);
+        let full = full_res_png_base64(&image);
+        let processed = encode_screenshot_base64(image, None, None, None).unwrap();
+        let reduction = 1.0 - (processed.len() as f64 / full.len() as f64);
+        println!(
+            "5K payload: {} -> {} base64 bytes ({:.1}% reduction)",
+            full.len(),
+            processed.len(),
+            reduction * 100.0
+        );
+        assert!(
+            reduction > 0.8,
+            "expected >80% reduction, got {:.1}% ({} -> {} bytes)",
+            reduction * 100.0,
+            full.len(),
+            processed.len()
+        );
+    }
+
+    #[test]
+    fn downscale_targets_long_edge_and_keeps_aspect() {
+        let image = synthetic_screenshot(5120, 2880);
+        let out = encode_screenshot_base64(image, None, None, None).unwrap();
+        assert_eq!(decoded_dimensions(&out), (2048, 1152));
+
+        // portrait orientation: the long edge is the height
+        let image = synthetic_screenshot(1000, 4000);
+        let out = encode_screenshot_base64(image, Some(2000), None, None).unwrap();
+        assert_eq!(decoded_dimensions(&out), (500, 2000));
+    }
+
+    #[test]
+    fn small_captures_are_never_upscaled() {
+        let image = synthetic_screenshot(800, 600);
+        let out = encode_screenshot_base64(image, None, None, None).unwrap();
+        assert_eq!(decoded_dimensions(&out), (800, 600));
+    }
+
+    #[test]
+    fn jpeg_output_is_valid_and_smaller_than_png() {
+        let image = synthetic_screenshot(3000, 2000);
+        let png = encode_screenshot_base64(image.clone(), None, None, None).unwrap();
+        let jpeg =
+            encode_screenshot_base64(image, None, Some(ScreenshotFormat::Jpeg), None).unwrap();
+
+        let jpeg_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&jpeg)
+            .unwrap();
+        assert_eq!(&jpeg_bytes[..2], &[0xFF, 0xD8], "missing JPEG SOI marker");
+        assert_eq!(decoded_dimensions(&jpeg), (2048, 1365));
+        assert!(
+            jpeg.len() < png.len(),
+            "JPEG ({}) should be smaller than PNG ({})",
+            jpeg.len(),
+            png.len()
+        );
+    }
+
+    #[test]
+    fn settings_resolve_with_sane_fallbacks() {
+        // zero and unset fall back to the default cap
+        assert_eq!(resolved_max_long_edge(Some(0)), DEFAULT_MAX_LONG_EDGE);
+        assert_eq!(resolved_max_long_edge(Some(1568)), 1568);
+        // quality is clamped into JPEG's valid 1..=100 range
+        assert_eq!(resolved_jpeg_quality(Some(0)), 1);
+        assert_eq!(resolved_jpeg_quality(Some(100)), 100);
+        assert_eq!(resolved_jpeg_quality(None), DEFAULT_JPEG_QUALITY);
+        // explicit format argument wins outright
+        assert_eq!(
+            resolved_format(Some(ScreenshotFormat::Jpeg)),
+            ScreenshotFormat::Jpeg
+        );
+        assert_eq!(resolved_format(None), ScreenshotFormat::Png);
+    }
 }
