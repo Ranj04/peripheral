@@ -1,6 +1,7 @@
 export const AI_PROVIDERS = [
   {
     id: "openai",
+    toolProtocol: "openai",
     curl: `curl https://api.openai.com/v1/chat/completions \\
   -H "Content-Type: application/json" \\
   -H "Authorization: Bearer {{API_KEY}}" \\
@@ -13,6 +14,7 @@ export const AI_PROVIDERS = [
   },
   {
     id: "claude",
+    toolProtocol: "anthropic",
     curl: `curl https://api.anthropic.com/v1/messages \\
   -H "x-api-key: {{API_KEY}}" \\
   -H "anthropic-version: 2023-06-01" \\

@@ -703,3 +703,30 @@ provably cannot cost answer accuracy. The 10-case real-screenshot fixture in
 C2's verify text still needs a human-run pass (needs real keys + captures);
 if it holds, dropping the cap to 1568 raises the reduction to ~90% and is a
 one-constant change.
+
+**OBS-004 — Round-2 verification of the B1-001 fix (`287be0f`): two
+non-finding observations.** *2026-08-24, Track B round-2 reviewer (Claude).* Renumbered from OBS-003 on
+merge — Track C claimed that number first.
+The fix is genuine — the round-1 test passes byte-unmodified, the gate is
+green, and only Track-B-owned files changed. Logged for the record:
+
+1. **Pre-existing upstream:** the plain path corrupts `$`-sequences in the
+   system prompt. `deepVariableReplacer`
+   (`src/lib/functions/common.function.ts:179`) passes the variable value as a
+   `String.replace` replacement *pattern*, so `$$` collapses to `$` — the
+   `MARKDOWN_FORMATTING_INSTRUCTIONS` sentence "ALWAYS use double dollar signs
+   ($$)" reaches every non-tool provider as "($)", quietly contradicting its
+   own instruction, and any user system prompt containing `$$`/`$&` is
+   likewise mangled. The tool transport's new `replaceTemplateVariables`
+   (`src/lib/tools/curl-tool-transport.ts:92`) uses a function replacement and
+   is immune — which is why the round-1 parity test can pass at all. Not a
+   finding: the defect predates Track B and traces to no changed line. Fixing
+   it upstream would make tool and plain turns byte-identical.
+2. **Sanctioned duplication:** `buildEnhancedSystemPrompt` is now duplicated
+   verbatim in `curl-tool-transport.ts:58` because Track B does not own
+   `ai-response.function.ts` and so cannot export the original. Both copies
+   read the same `getResponseSettings`/`RESPONSE_LENGTHS`/`LANGUAGES` modules
+   and are identical today; if either copy changes, the parity the round-1
+   test asserts only partially covers drift (it checks base prompt and
+   markdown instructions, not length/language selection). Whichever track
+   next touches `ai-response.function.ts` should hoist the shared enhancer.
