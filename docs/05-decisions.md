@@ -735,6 +735,43 @@ grow until deleted, which is worth stating plainly because it is not obvious.
 
 ---
 
+## ADR-022 — A missing web-search key is a precondition, not a runtime error
+
+**Date:** 2026-08-24 · **Status:** Accepted · Supersedes the terminal-error design in ADR-021
+
+**Context.** Handling "no Perplexity key" as an error travelling through the
+tool loop produced a defect on **every** attempt to get it right:
+
+| Change | Fixed | Broke |
+|---|---|---|
+| hard stop on terminal error | the model improvising a search | discards successful siblings in the same hop (B2-004) |
+| continue with results fed back | sibling loss in-hop | the hard stop no longer fires at all (B2-006); earlier-hop results still dropped (B2-005); a mixed final hop loses both (B2-007) |
+
+Four rounds, four defects, the same few lines. `docs/04-protocol.md` says a
+third round means the problem is design rather than correctness.
+
+**The framing was the orchestrator's error.** "No key" was specified to the
+builder as a runtime tool failure, so it was faithfully encoded as one, over and
+over. It is not a failure — it is a **precondition**.
+
+**Decision.** Tool availability is decided **before** the loop runs. A
+`web_search` with no usable key is simply not in the tool list for that turn.
+`TerminalToolError` and the entire short-circuit path are deleted.
+
+**Consequences.** Every one of B2-004 through B2-007 disappears rather than
+being fixed: nothing discards results any more, so siblings cannot be lost in a
+hop or across hops. The guarantee that the model cannot claim to have searched
+becomes **structural** — it was never offered the tool — instead of advisory
+text in an error message it was free to ignore. `search_archive` runs normally,
+so the archive half of a mixed question gets answered instead of refused.
+
+Two reviewer tests asserted the deleted semantics. They were replaced with
+assertions on the new boundary, declared by the builder, checked by the
+orchestrator, and re-reviewed rather than taken on trust — the one place this
+change could have been test theatre.
+
+---
+
 ## Observations
 
 *Agents: append findings outside your track here. Do not fix them.*
@@ -913,3 +950,101 @@ green, and only Track-B-owned files changed. Logged for the record:
    test asserts only partially covers drift (it checks base prompt and
    markdown instructions, not length/language selection). Whichever track
    next touches `ai-response.function.ts` should hoist the shared enhancer.
+
+## ADR-020 — B2 web search uses Perplexity's raw Search API
+
+**Date:** 2026-08-24 · **Status:** Accepted · Renumbered from ADR-016 on merge (collision with the `verify.sh` fmt ADR)
+
+**Context.** B2 requires one BYOK web-search provider without a new dependency
+or a parallel credential store. Aside already offers Perplexity as an AI
+provider, and its configured `API_KEY` is persisted inside
+`curl_selected_ai_provider` through `src/lib/storage/**`. Track C's C1 work is
+specifically replacing that storage boundary, so reading the same selected
+provider record avoids creating storage that C1 would not migrate.
+
+**Decision.** `web_search` calls Perplexity's raw `POST /search` API with the
+API key of the currently selected Perplexity provider. The API returns ranked
+titles, URLs, snippets, publication dates, and last-updated dates directly, so
+the outer model receives citable source material rather than a second model's
+summary. The implementation uses the existing Fetch API and adds no package.
+~~Perplexity's registry entry gains the OpenAI tool protocol because its existing
+chat-completions endpoint is OpenAI-compatible and must be able to select
+`search_archive` as well as `web_search`.~~
+
+**Struck on review, and it was wrong.** Perplexity's `/chat/completions` is a
+*search-augmented completion* endpoint: it accepts no `tools` parameter and
+never returns `tool_calls`. Review finding B2-001 (BLOCKER) established this and
+the protocol was removed — Perplexity now falls back to plain completion, which
+is what B1's loop was designed to do. The rest of this ADR stands: the raw
+`POST /search` API, no new dependency, and reading through `src/lib/storage/**`
+rather than inventing a store.
+
+**Why Perplexity.** It is already configurable in Aside, its Search API is the
+specific raw-results primitive B2 needs, and reusing its BYOK record is the only
+option within Track B ownership that neither invents secret storage nor edits
+the settings UI. Provider documentation:
+https://docs.perplexity.ai/docs/search/quickstart.
+
+**Consequences.** Web search is available when Perplexity is the selected AI
+provider and its key is configured. With another provider selected, the tool
+returns a configuration error to the B1 loop; the loop gives that error to the
+model and can recover without making a network request. Aside currently retains
+only the selected provider's credentials, so making a Perplexity search key
+independent of the selected model would require a settings/storage contract
+outside Track B ownership. B2 does not add one.
+
+**OBS-005 — B2 round-1 review: two non-finding observations.**
+*2026-08-24, Track B round-1 reviewer (Claude).*
+
+1. **B2 activation ends streaming for tool-protocol providers.** With
+   `RESEARCH_TOOLS` now non-empty, every completion for a provider carrying a
+   `toolProtocol` (openai, anthropic, and this diff's perplexity) routes
+   through `createCurlToolTransport`, which sends `stream: false` and yields
+   the whole answer as one chunk; providers *without* a protocol also lose
+   streaming because `collectPlainCompletion` buffers the stream before
+   yielding (`src/lib/tools/fetch-ai-with-tools.ts:24`). No wrong output —
+   the answer is identical, delivered all at once — so this is the designed
+   B1 degradation finally becoming user-visible, not a defect in a changed
+   line. Logged because the UX regression will be noticed and someone will
+   go looking for the commit.
+2. **Pre-existing (B1, merged): the tool transport uses the webview's global
+   `fetch`, not `tauriFetch`.** Upstream routes all provider traffic through
+   `@tauri-apps/plugin-http` precisely to bypass webview CORS
+   (`src/lib/functions/ai-response.function.ts:9`). The B1 transport
+   (`src/lib/tools/curl-tool-transport.ts:130`) happens to work for the
+   currently tool-flagged chat endpoints — `api.perplexity.ai/chat/completions`
+   answers preflight with 204 + permissive CORS headers (verified 2026-08-24)
+   — but any future provider whose endpoint does not serve CORS will fail on
+   the tool path while working on the plain path. Traces to no line in the B2
+   diff; noted so the divergence from the app's transport convention is on
+   record.
+
+## ADR-021 — Provider-independent web-search key awaits Track C's storage interface
+
+**Date:** 2026-08-24 · **Status:** Open · Renumbered from ADR-017 on merge (collision with the Track D charter)
+
+**Context.** The B2 review correctly found that the existing
+`src/lib/storage/**` surface can read only `curl_selected_ai_provider`. It has
+no operation that reads credentials by provider id. Removing Perplexity's
+invalid tool protocol means a tools-capable chat provider can request
+`web_search`, but its selected-provider record cannot also hold Perplexity's
+Search API key. Track B does not own storage or settings and must not create a
+parallel credential store while Track C's C1 Keychain work is landing.
+
+**Required interface.** Track B needs this export from `src/lib/storage/**`:
+
+```ts
+getProviderApiKey(providerId: string): Promise<string | null>
+```
+
+For `providerId === "perplexity"`, it must retrieve the named Perplexity
+credential regardless of which chat provider is selected. Returning `null`
+must mean no credential is configured or accessible. Once C1 supplies this,
+Track B will pass `() => getProviderApiKey("perplexity")` to
+`createWebSearchTool`; its key-reader seam already accepts a promise.
+
+**Interim behavior.** Missing key access is a terminal, user-visible tool
+failure: Aside states that no web search occurred and refuses to let the outer
+model answer the current-information request from memory. This is deliberately
+honest but does not satisfy B2's provider-independent web-search criterion;
+that wiring is accepted-deferred until C1 merges.

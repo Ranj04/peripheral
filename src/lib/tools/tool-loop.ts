@@ -58,11 +58,12 @@ async function executeToolCall(
       isError: false,
     };
   } catch (error) {
+    const message = errorMessage(error);
     return {
       id: call.id,
       name,
       content: serializeResult({
-        error: `Tool ${name} failed: ${errorMessage(error)}`,
+        error: `Tool ${name} failed: ${message}`,
       }),
       isError: true,
     };

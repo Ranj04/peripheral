@@ -37,6 +37,26 @@ function openAIToolCall(id: string, name: string, argumentsJson: string) {
   };
 }
 
+function openAIParallelToolCalls(
+  calls: Array<{ id: string; name: string; argumentsJson: string }>
+) {
+  return {
+    choices: [
+      {
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: calls.map(({ id, name, argumentsJson }) => ({
+            id,
+            type: "function",
+            function: { name, arguments: argumentsJson },
+          })),
+        },
+      },
+    ],
+  };
+}
+
 function openAIText(content: string) {
   return { choices: [{ message: { role: "assistant", content } }] };
 }
@@ -132,6 +152,69 @@ describe("runToolCallLoop", () => {
 
     expect(result.content).toBe("I recovered without that lookup.");
     expect(result.termination).toBe("completed");
+  });
+
+  it("keeps successful sibling results when a parallel tool call fails", async () => {
+    const archiveLookup: ResearchTool = {
+      ...lookupTool,
+      name: "search_archive",
+      execute: vi.fn(async () => "We agreed on $29 per seat."),
+    };
+    const webLookup: ResearchTool = {
+      ...lookupTool,
+      name: "web_search",
+      execute: vi.fn(async () => {
+        throw new Error("search service unavailable");
+      }),
+    };
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(
+        openAIParallelToolCalls([
+          {
+            id: "call-archive",
+            name: "search_archive",
+            argumentsJson: '{"query":"pricing"}',
+          },
+          {
+            id: "call-web",
+            name: "web_search",
+            argumentsJson: '{"query":"latest funding round"}',
+          },
+        ])
+      )
+      .mockImplementationOnce(async ({ messages }) => {
+        const serialized = JSON.stringify(messages);
+        expect(serialized).toContain("We agreed on $29 per seat.");
+        expect(serialized).toContain("search service unavailable");
+        return openAIText(
+          "We agreed on $29 per seat. I could not search the latest funding round."
+        );
+      });
+
+    const result = await runToolCallLoop({
+      provider: { id: "openai", toolProtocol: "openai" },
+      initialMessages: [
+        {
+          role: "user",
+          content:
+            "What did we agree on pricing, and what's their latest funding round?",
+        },
+      ],
+      tools: [archiveLookup, webLookup],
+      request,
+      plainCompletion: vi.fn(),
+    });
+
+    expect(result).toEqual({
+      content:
+        "We agreed on $29 per seat. I could not search the latest funding round.",
+      hops: 1,
+      termination: "completed",
+    });
+    expect(archiveLookup.execute).toHaveBeenCalledOnce();
+    expect(webLookup.execute).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("terminates a model that always requests another tool at three hops", async () => {
