@@ -38,7 +38,7 @@
         "script-src": [
           "'self'",
           "'wasm-unsafe-eval'",
-          "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.24/dist/",
+          "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@latest/dist/",
           "https://us-assets.i.posthog.com"
         ],
         "connect-src": [
@@ -63,7 +63,7 @@
           "https://api.us-south.speech-to-text.watson.cloud.ibm.com",
           "http://localhost:*",
           "http://127.0.0.1:*",
-          "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.24/dist/",
+          "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@latest/dist/",
           "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.14.0/dist/",
           "https://us.i.posthog.com",
           "https://us-assets.i.posthog.com"
