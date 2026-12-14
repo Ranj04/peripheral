@@ -26,7 +26,26 @@
     "autostart:allow-is-enabled",
     {
       "identifier": "http:default",
-      "allow": [{ "url": "http://**" }, { "url": "https://**" }]
+      "allow": [
+        { "url": "https://api.openai.com" },
+        { "url": "https://api.anthropic.com" },
+        { "url": "https://api.x.ai" },
+        { "url": "https://generativelanguage.googleapis.com" },
+        { "url": "https://api.mistral.ai" },
+        { "url": "https://api.cohere.ai" },
+        { "url": "https://api.groq.com" },
+        { "url": "https://api.perplexity.ai" },
+        { "url": "https://openrouter.ai" },
+        { "url": "https://api.elevenlabs.io" },
+        { "url": "https://speech.googleapis.com" },
+        { "url": "https://api.deepgram.com" },
+        { "url": "https://*.stt.speech.microsoft.com" },
+        { "url": "https://asr.api.speechmatics.com" },
+        { "url": "https://api.rev.ai" },
+        { "url": "https://api.us-south.speech-to-text.watson.cloud.ibm.com" },
+        { "url": "http://localhost:*" },
+        { "url": "http://127.0.0.1:*" }
+      ]
     }
   ]
 }
