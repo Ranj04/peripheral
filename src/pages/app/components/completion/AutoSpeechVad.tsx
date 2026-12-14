@@ -8,6 +8,11 @@ import { useApp } from "@/contexts";
 import { floatArrayToWav } from "@/lib/utils";
 import { shouldUseHostedAPI } from "@/lib/functions/hosted.api";
 
+const VAD_ASSET_PATH =
+  "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.24/dist/";
+const ONNX_WASM_PATH =
+  "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.14.0/dist/";
+
 interface AutoSpeechVADProps {
   submit: UseCompletionReturn["submit"];
   setState: UseCompletionReturn["setState"];
@@ -30,6 +35,11 @@ const AutoSpeechVADInternal = ({
       : {};
 
   const vad = useMicVAD({
+    // Pin the worklet and model to the installed vad-web version. The library
+    // default is vad-web@latest, which pulls whatever was published last into
+    // the webview. The CSP in tauri.conf.json allows only these two paths.
+    baseAssetPath: VAD_ASSET_PATH,
+    onnxWASMBasePath: ONNX_WASM_PATH,
     userSpeakingThreshold: 0.6,
     startOnLoad: true,
     additionalAudioConstraints: audioConstraints,

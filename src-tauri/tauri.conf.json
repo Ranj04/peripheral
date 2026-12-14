@@ -30,7 +30,84 @@
         "shadow": false
       }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": {
+        "default-src": [
+          "'self'"
+        ],
+        "script-src": [
+          "'self'",
+          "'wasm-unsafe-eval'",
+          "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.24/dist/",
+          "https://us-assets.i.posthog.com"
+        ],
+        "connect-src": [
+          "'self'",
+          "ipc:",
+          "http://ipc.localhost",
+          "https://api.openai.com",
+          "https://api.anthropic.com",
+          "https://api.x.ai",
+          "https://generativelanguage.googleapis.com",
+          "https://api.mistral.ai",
+          "https://api.cohere.ai",
+          "https://api.groq.com",
+          "https://api.perplexity.ai",
+          "https://openrouter.ai",
+          "https://api.elevenlabs.io",
+          "https://speech.googleapis.com",
+          "https://api.deepgram.com",
+          "https://*.stt.speech.microsoft.com",
+          "https://asr.api.speechmatics.com",
+          "https://api.rev.ai",
+          "https://api.us-south.speech-to-text.watson.cloud.ibm.com",
+          "http://localhost:*",
+          "http://127.0.0.1:*",
+          "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.24/dist/",
+          "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.14.0/dist/",
+          "https://us.i.posthog.com",
+          "https://us-assets.i.posthog.com"
+        ],
+        "img-src": [
+          "'self'",
+          "data:",
+          "blob:"
+        ],
+        "style-src": [
+          "'self'",
+          "'unsafe-inline'"
+        ],
+        "font-src": [
+          "'self'",
+          "data:"
+        ],
+        "media-src": [
+          "'self'",
+          "blob:",
+          "data:",
+          "mediastream:"
+        ],
+        "worker-src": [
+          "'self'",
+          "blob:"
+        ],
+        "object-src": [
+          "'none'"
+        ],
+        "frame-src": [
+          "'none'"
+        ],
+        "base-uri": [
+          "'self'"
+        ],
+        "form-action": [
+          "'none'"
+        ]
+      },
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
+    }
   },
   "bundle": {
     "active": true,
