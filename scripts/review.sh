@@ -8,13 +8,14 @@
 # again. The round-1 tip is recorded in .review/<track>/1/reviewed-at.sha.
 #
 # Env:
-#   ASIDE_BASE_BRANCH   branch to diff against (default: main)
+#   PERIPHERAL_BASE_BRANCH   branch to diff against (default: main)
+#                            (the old name ASIDE_BASE_BRANCH still works)
 set -euo pipefail
 
 TRACK="${1:?usage: review.sh <a|b|c> <round>}"
 ROUND="${2:-1}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BASE="${ASIDE_BASE_BRANCH:-main}"
+BASE="${PERIPHERAL_BASE_BRANCH:-${ASIDE_BASE_BRANCH:-main}}"
 WT="$ROOT/../aside-track-$TRACK"
 OUT="$ROOT/.review/$TRACK/$ROUND"
 
@@ -33,7 +34,7 @@ esac
 [[ -d "$WT" ]] || { echo "worktree missing: $WT" >&2; exit 1; }
 git -C "$WT" rev-parse --verify --quiet "$BASE" >/dev/null || {
   echo "base branch '$BASE' does not resolve in $WT" >&2
-  echo "set ASIDE_BASE_BRANCH if your base is named differently" >&2; exit 1; }
+  echo "set PERIPHERAL_BASE_BRANCH if your base is named differently" >&2; exit 1; }
 
 mkdir -p "$OUT" "$WT/tests/review"
 

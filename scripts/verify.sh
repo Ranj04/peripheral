@@ -21,14 +21,15 @@
 #      Track 0. Commit .verify-baseline/. See docs/05-decisions.md ADR-004.
 #
 # Env:
-#   ASIDE_BASE_BRANCH   branch the fence diffs against (default: main)
+#   PERIPHERAL_BASE_BRANCH   branch the fence diffs against (default: main)
+#                            (the old name ASIDE_BASE_BRANCH still works)
 
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
-BASE="${ASIDE_BASE_BRANCH:-main}"
+BASE="${PERIPHERAL_BASE_BRANCH:-${ASIDE_BASE_BRANCH:-main}}"
 
 # One Rust build directory for every worktree (ADR-019). Four private targets
 # cost ~26GB and filled the disk mid-run; the same compiled dependencies four
@@ -170,7 +171,7 @@ fence() {
     fi
   else
     bad "base branch '$BASE' does not resolve — cannot check committed changes"
-    printf '     Create it, or set ASIDE_BASE_BRANCH. The fence will not\n'
+    printf '     Create it, or set PERIPHERAL_BASE_BRANCH. The fence will not\n'
     printf '     pass without a base to compare against.\n'
     violated=1
   fi
