@@ -63,7 +63,7 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
-    "shiki": "^3.12.2",
+    "shiki": "^4.6.1",
     "streamdown": "^1.6.11",
     "tailwind-merge": "^3.3.1",
     "tailwindcss": "^4.3.5",
