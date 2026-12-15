@@ -278,7 +278,12 @@ async fn fetch_api_response_config(
     // Get environment variables
     let app_endpoint = get_app_endpoint()?;
     let api_access_key = get_api_access_key()?;
-    let machine_id: String = app.machine_uid().get_machine_uid().unwrap().id.unwrap();
+    let machine_id = app
+        .machine_uid()
+        .get_machine_uid()
+        .map_err(|e| format!("Could not read machine id: {}", e))?
+        .id
+        .ok_or_else(|| "Could not read machine id: identifier unavailable".to_string())?;
 
     // Get stored credentials
     let (license_key, instance_id, _) = get_stored_credentials(app).await?;
@@ -1004,7 +1009,12 @@ pub async fn create_system_prompt(
     let app_endpoint = get_app_endpoint()?;
     let api_access_key = get_api_access_key()?;
     let (license_key, instance_id, _) = get_stored_credentials(&app).await?;
-    let machine_id: String = app.machine_uid().get_machine_uid().unwrap().id.unwrap();
+    let machine_id = app
+        .machine_uid()
+        .get_machine_uid()
+        .map_err(|e| format!("Could not read machine id: {}", e))?
+        .id
+        .ok_or_else(|| "Could not read machine id: identifier unavailable".to_string())?;
     let app_version: String = app.package_info().version.to_string();
     // Make HTTP request to models endpoint
     let client = reqwest::Client::new();
