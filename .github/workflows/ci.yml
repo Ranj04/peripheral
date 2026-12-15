@@ -11,33 +11,36 @@ permissions:
 jobs:
   check:
     runs-on: macos-latest
+    env:
+      # verify.sh's audio fence diffs against this branch.
+      PERIPHERAL_BASE_BRANCH: origin/main
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
 
-      - name: Install
-        run: bun install --frozen-lockfile
-
-      - name: Typecheck
-        run: bun run tsc --noEmit
-
-      - name: Frontend tests
-        run: bun run test
-
-      - name: Frontend build
-        run: bun run build
-
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
-      # Clippy is left out: it fails on inherited upstream lints
-      # (.verify-baseline/state, OBS-001).
-      - name: Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      # Typecheck, vitest, rustfmt on changed files, clippy (inherited
+      # failures don't block, see .verify-baseline), cargo test and the
+      # audio fence on src-tauri/src/speaker/**.
+      - name: Verify gate
+        run: ./scripts/verify.sh
+
+      - name: Frontend build
+        run: bun run build
 
       # Reports RustSec advisories without failing the job; the lockfile
       # still carries known-old crates (reqwest 0.11, rustls 0.21).
