@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-latest
+    env:
+      # verify.sh's audio fence diffs against this branch.
+      PERIPHERAL_BASE_BRANCH: origin/main
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # The archive search tests drive the sqlite3 CLI against the real
+      # FTS5 migrations. The runner's default sqlite3 is built without FTS5,
+      # so put Homebrew's (FTS5 enabled) first on PATH.
+      - name: SQLite with FTS5
+        run: |
+          brew list sqlite >/dev/null 2>&1 || brew install sqlite
+          SQLITE_BIN="$(brew --prefix sqlite)/bin"
+          echo "CREATE VIRTUAL TABLE t USING fts5(x);" | "$SQLITE_BIN/sqlite3" :memory:
+          echo "$SQLITE_BIN" >> "$GITHUB_PATH"
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      # Typecheck, vitest, rustfmt on changed files, clippy (inherited
+      # failures don't block, see .verify-baseline), cargo test and the
+      # audio fence on src-tauri/src/speaker/**.
+      - name: Verify gate
+        run: ./scripts/verify.sh
+
+      - name: Frontend build
+        run: bun run build
+
+      # Reports RustSec advisories without failing the job; the lockfile
+      # still carries known-old crates (reqwest 0.11, rustls 0.21).
+      - name: cargo audit (advisory)
+        continue-on-error: true
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit --file src-tauri/Cargo.lock
