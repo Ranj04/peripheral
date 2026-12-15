@@ -1253,3 +1253,44 @@ adds no new plaintext-storage class.
 This closes the process-alive failure case only. Residual (2) from round 4 —
 the crash window between the seed landing late and the repair committing —
 remains irreducible without an async interface (Option B, not chosen).
+
+**OBS-011 — Improvement run on `claude/fix-and-secure`: items left outside
+track ownership.**
+*2026-12-14, orchestrator run (Claude, with Codex).* This branch applies
+Ranjiv's decisions #17 (strict CSP and HTTP scope, keep the hosted API and
+PostHog) and #27 (take major upgrades whose build and tests pass). The CSP
+and HTTP scope changes touch `src-tauri/capabilities/*.json`, which no track
+row lists; #17 names that change directly. These items were left alone
+because they need files no track owns:
+
+1. `src-tauri/src/activate.rs`: `activate_license_api`,
+   `deactivate_license_api` and `validate_license_api` still call
+   `get_machine_uid().unwrap().id.unwrap()` and panic the command when the
+   machine id can't be read. Track C may only touch the `secure_storage_*`
+   commands there (ADR-009). The same pattern in `api.rs` is fixed.
+2. Voice-activity detection loads its worklet and model from
+   `cdn.jsdelivr.net/npm/@ricky0123/vad-web@latest/dist/` (the library
+   default) while the installed vad-web is 0.0.24, so the code and the
+   fetched worklet can drift apart. Pinning `baseAssetPath` to the
+   installed version, or serving the assets locally, needs a change in
+   `src/pages/app/components/completion/AutoSpeechVad.tsx`. The CSP allows
+   only that one path on the CDN.
+3. `@ricky0123/vad-react` 0.0.37 (onnxruntime-web 1.31) would replace the
+   protobufjs copy bundled inside onnxruntime-web 1.14's browser build,
+   which the `protobufjs` override can't reach. It breaks typecheck in
+   `AutoSpeechVad.tsx` (`additionalAudioConstraints` was removed) and
+   needs a microphone test on a Mac.
+4. `recharts` 3 breaks typecheck in `src/components/ui/chart.tsx` and
+   `src/pages/dashboard/components/Usage.tsx`. `streamdown` 2 moves code
+   highlighting, mermaid and math into separate plugins, so
+   `src/components/Markdown/index.tsx` would need rewiring to keep them.
+5. The main JS chunk is about 3.1 MB. Lazy-loading the markdown renderer
+   would split it, but that is a `src/` change too.
+6. `CLAUDE.md` still calls the app "Aside" and lists the
+   `minimumSystemVersion: 10.13` quirk that Track D fixed (14.4 now).
+
+Testing the CSP: `bun run tauri dev` on macOS loads the Vite dev server
+directly, so Tauri does not inject the CSP there. Check it with a build
+(`bun run tauri build --debug`), then exercise chat with a built-in
+provider, VAD, screenshots and mermaid output. Providers on hosts outside
+the built-in list (custom curl providers) are now blocked by design (#17).
