@@ -16,7 +16,7 @@ jobs:
       PERIPHERAL_BASE_BRANCH: origin/main
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
