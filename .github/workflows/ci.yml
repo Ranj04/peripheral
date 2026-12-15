@@ -30,6 +30,16 @@ jobs:
         with:
           workspaces: src-tauri
 
+      # The archive search tests drive the sqlite3 CLI against the real
+      # FTS5 migrations. The runner's default sqlite3 is built without FTS5,
+      # so put Homebrew's (FTS5 enabled) first on PATH.
+      - name: SQLite with FTS5
+        run: |
+          brew list sqlite >/dev/null 2>&1 || brew install sqlite
+          SQLITE_BIN="$(brew --prefix sqlite)/bin"
+          echo "CREATE VIRTUAL TABLE t USING fts5(x);" | "$SQLITE_BIN/sqlite3" :memory:
+          echo "$SQLITE_BIN" >> "$GITHUB_PATH"
+
       - name: Install
         run: bun install --frozen-lockfile
 
